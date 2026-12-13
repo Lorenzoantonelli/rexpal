@@ -39,6 +39,8 @@ class TerminalController(
     @Volatile private var lastRows: Int = initialRows
     @Volatile private var lastCellW: Int = 0
     @Volatile private var lastCellH: Int = 0
+    @Volatile private var hasMeasuredViewport: Boolean = false
+    @Volatile private var initialClaimFinished: Boolean = false
     @Volatile private var resizeJob: Job? = null
     @Volatile private var refreshPending = AtomicBoolean(false)
 
@@ -63,7 +65,8 @@ class TerminalController(
         applyPalette(initialPalette, pushToServer = false)
         scope.launch {
             runCatching { control.attachSession(sessionId) }
-            takeOwnership()
+            claimOwnershipSuspend()
+            initialClaimFinished = true
             stream.start()
         }
     }
@@ -100,15 +103,38 @@ class TerminalController(
 
     fun takeOwnership() {
         scope.launch {
-            runCatching {
-                val owner = control.ownBlock(sessionId, blockId, take = true)
-                val myId = control.currentServerInfo()?.clientId
-                _isOwnedByUs.value = owner == null || owner == myId
-                if (lastCols > 0 && lastRows > 0) {
-                    control.resizeTerminal(sessionId, blockId, lastCols, lastRows, lastCellW, lastCellH)
+            claimOwnershipSuspend()
+        }
+    }
+
+    private suspend fun claimOwnershipSuspend() {
+        runCatching {
+            val owner = control.ownBlock(sessionId, blockId, take = true)
+            val myId = control.currentServerInfo()?.clientId
+            val owned = owner == null || myId == null || owner == myId
+            _isOwnedByUs.value = owned
+            if (owned) {
+                if (hasMeasuredViewport && lastCols >= 10 && lastRows >= 4) {
+                    pushMeasuredSizeNow()
                 }
                 applyPalette(palette, pushToServer = true)
             }
+        }
+    }
+
+    private suspend fun pushMeasuredSizeNow() {
+        val cols = lastCols
+        val rows = lastRows
+        val cw = lastCellW
+        val ch = lastCellH
+        if (cols < 10 || rows < 4 || closed.get()) return
+        val h = handle
+        if (h != 0L) {
+            GhosttyBridge.nativeResize(h, cols, rows, cw, ch)
+            scheduleFrameRefresh()
+        }
+        runCatching {
+            control.resizeTerminal(sessionId, blockId, cols, rows, cw, ch)
         }
     }
 
@@ -136,7 +162,8 @@ class TerminalController(
 
     fun onViewportMeasured(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         if (cols < 10 || rows < 4 || closed.get()) return
-        val changed = cols != lastCols || rows != lastRows || cellWidthPx != lastCellW || cellHeightPx != lastCellH
+        val changed = !hasMeasuredViewport || cols != lastCols || rows != lastRows || cellWidthPx != lastCellW || cellHeightPx != lastCellH
+        hasMeasuredViewport = true
         if (!changed) return
         lastCols = cols
         lastRows = rows
@@ -146,16 +173,9 @@ class TerminalController(
 
         resizeJob?.cancel()
         resizeJob = scope.launch {
-            delay(80)
+            delay(60)
             if (_isOwnedByUs.value) {
-                val h = handle
-                if (h != 0L) {
-                    GhosttyBridge.nativeResize(h, cols, rows, cellWidthPx, cellHeightPx)
-                    scheduleFrameRefresh()
-                }
-                runCatching {
-                    control.resizeTerminal(sessionId, blockId, cols, rows, cellWidthPx, cellHeightPx)
-                }
+                pushMeasuredSizeNow()
             }
         }
     }
@@ -236,7 +256,7 @@ class TerminalController(
         when (event) {
             is TerminalApcEvent.Resize -> {
                 val myId = control.currentServerInfo()?.clientId
-                if (event.owner != null && myId != null) {
+                if (initialClaimFinished && event.owner != null && myId != null) {
                     _isOwnedByUs.value = event.owner == myId
                 }
                 GhosttyBridge.nativeResize(
@@ -248,6 +268,9 @@ class TerminalController(
                 )
                 _gridLabel.value = "${event.cols}×${event.rows}"
                 refreshFrameNow()
+                if (_isOwnedByUs.value && hasMeasuredViewport && (event.cols != lastCols || event.rows != lastRows)) {
+                    scope.launch { pushMeasuredSizeNow() }
+                }
             }
             is TerminalApcEvent.Theme -> Unit
             is TerminalApcEvent.ChildExited -> Unit

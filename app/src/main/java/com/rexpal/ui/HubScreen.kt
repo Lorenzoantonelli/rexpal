@@ -950,7 +950,7 @@ private fun WindowRow(
                 }
             }
             val sub = primary?.status?.label
-                ?: primary?.pwd
+                ?: primary?.displayPwd
                 ?: primary?.processName
             if (!sub.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))

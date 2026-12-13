@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -402,6 +403,7 @@ fun TerminalWorkspaceScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
                     .background(terminalBg),
             ) {
                 AndroidView(
@@ -1144,7 +1146,7 @@ private fun WorkspaceActionSheet(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        text = "${session.windows.size} tabs",
+                        text = if (session.windows.size == 1) "1 tab" else "${session.windows.size} tabs",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1256,7 +1258,7 @@ private fun WorkspaceActionSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val sub = win.primaryPane?.pwd ?: "${win.panes.size} pane(s)"
+                                val sub = win.primaryPane?.displayPwd ?: "${win.panes.size} pane(s)"
                                 Text(
                                     text = sub,
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono),

@@ -417,7 +417,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
         super.onDraw(canvas)
         val f = frame
         val canvasBg = f?.defaultBg ?: palette.background
-        canvas.drawColor(canvasBg)
+        bgPaint.color = canvasBg
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
         if (f == null) return
 
         val cols = f.cols

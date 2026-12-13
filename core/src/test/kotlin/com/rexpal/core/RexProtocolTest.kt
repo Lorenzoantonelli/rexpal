@@ -138,4 +138,20 @@ class RexProtocolTest {
         // Spoofed nonce APC is NOT parsed as an event
         assertTrue(outText.contains("rex1;99;"))
     }
+
+    @Test
+    fun formatsOsc7FileUriPwdCleanly() {
+        assertEquals(
+            "~/coding/rexpal",
+            formatDisplayPwd("file://Host-009.homenet.telecomitalia.it/Users/lorenzoantonelli/coding/rexpal"),
+        )
+        assertEquals(
+            "~/my project",
+            formatDisplayPwd("file://mac.local/Users/alex/my%20project"),
+        )
+        assertEquals(
+            "~/work",
+            formatDisplayPwd("/home/dev/work"),
+        )
+    }
 }

@@ -1,5 +1,25 @@
 package com.rexpal.core
 
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+private val AUTO_WINDOW_LABEL = Regex("""^Window\s+[0-9a-fA-F]{6,}$""")
+private val HOME_PREFIX = Regex("""^/(?:Users|home)/[^/]+(?=/|$)""")
+
+fun formatDisplayPwd(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val path = if (trimmed.startsWith("file://", ignoreCase = true)) {
+        runCatching { URI(trimmed).rawPath }
+            .getOrNull()
+            ?.let { runCatching { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }.getOrDefault(it) }
+            ?: trimmed
+    } else {
+        trimmed
+    }
+    return HOME_PREFIX.replaceFirst(path, "~")
+}
+
 sealed interface ConnectionState {
     data object Disconnected : ConnectionState
     data object Connecting : ConnectionState
@@ -51,10 +71,15 @@ data class PaneInfo(
     val status: ProgramStatus? = null,
     val isFloating: Boolean = false,
 ) {
+    val displayPwd: String?
+        get() = formatDisplayPwd(pwd)
+
     val displayTitle: String
-        get() = label?.takeIf { it.isNotBlank() }
+        get() = label?.takeIf { it.isNotBlank() && !it.equals("shell", ignoreCase = true) }
             ?: title?.takeIf { it.isNotBlank() }
             ?: processName?.takeIf { it.isNotBlank() }
+            ?: displayPwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: label?.takeIf { it.isNotBlank() }
             ?: "Terminal"
 }
 
@@ -69,8 +94,9 @@ data class WindowInfo(
         get() = panes.firstOrNull { it.blockId == focusedBlockId } ?: panes.firstOrNull()
 
     val displayTitle: String
-        get() = label?.takeIf { it.isNotBlank() }
+        get() = label?.takeIf { it.isNotBlank() && !AUTO_WINDOW_LABEL.matches(it) }
             ?: primaryPane?.displayTitle
+            ?: label?.takeIf { it.isNotBlank() }
             ?: "Window"
 
     val highestActivity: ProgramActivity
