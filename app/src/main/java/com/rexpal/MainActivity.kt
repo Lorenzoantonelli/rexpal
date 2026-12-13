@@ -1,0 +1,282 @@
+package com.rexpal
+
+import android.graphics.Color as AndroidColor
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.rexpal.haptics.ProvideRexHaptics
+import com.rexpal.terminal.TerminalPalettes
+import com.rexpal.ui.AppScreen
+import com.rexpal.ui.HubScreen
+import com.rexpal.ui.RexPalViewModel
+import com.rexpal.ui.SettingsAboutScreen
+import com.rexpal.ui.TerminalWorkspaceScreen
+import com.rexpal.ui.theme.RexPalTheme
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: RexPalViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        setContent {
+            val settings by viewModel.settings.collectAsState()
+            val snapshots by viewModel.hostSnapshots.collectAsState()
+            val tailscaleStatus by viewModel.tailscaleStatus.collectAsState()
+            val screen by viewModel.currentScreen.collectAsState()
+            val activeTarget by viewModel.activeTarget.collectAsState()
+            val activeController by viewModel.activeController.collectAsState()
+            val uploadProgress by viewModel.uploadProgress.collectAsState()
+
+            RexPalTheme(
+                themeMode = settings.themeMode,
+                dynamicColor = settings.dynamicColor,
+            ) { isDark ->
+                LaunchedEffect(isDark) {
+                    viewModel.updateAppDarkFlag(isDark)
+                    val style = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
+
+                DisposableEffect(settings.keepScreenOn, screen) {
+                    if (settings.keepScreenOn && screen == AppScreen.TERMINAL) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    onDispose {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+
+                val snackbarHostState = remember { SnackbarHostState() }
+                LaunchedEffect(Unit) {
+                    viewModel.snackbar.collect { msg ->
+                        snackbarHostState.showSnackbar(msg)
+                    }
+                }
+
+                val activePalette = remember(settings.paletteId, isDark) {
+                    TerminalPalettes.resolve(settings.paletteId, isDark)
+                }
+
+                ProvideRexHaptics(enabled = settings.hapticsEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
+                    ) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val isExpanded = maxWidth >= 840.dp
+
+                            if (screen == AppScreen.SETTINGS) {
+                                SettingsAboutScreen(
+                                    settings = settings,
+                                    appIsDark = isDark,
+                                    tailscaleStatus = tailscaleStatus,
+                                    onBack = { viewModel.navigateToHub() },
+                                    onThemeMode = viewModel::setThemeMode,
+                                    onDynamicColor = viewModel::setDynamicColor,
+                                    onPalette = viewModel::setPalette,
+                                    onFontSize = viewModel::setFontSize,
+                                    onCursorShape = viewModel::setCursorShape,
+                                    onHaptics = viewModel::setHapticsEnabled,
+                                    onKeepScreenOn = viewModel::setKeepScreenOn,
+                                )
+                            } else if (isExpanded) {
+                                // Adaptive tablet/foldable dual-pane workspace
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(340.dp)
+                                            .fillMaxHeight()
+                                            .statusBarsPadding()
+                                            .navigationBarsPadding(),
+                                    ) {
+                                        HubScreen(
+                                            snapshots = snapshots,
+                                            tailscaleStatus = tailscaleStatus,
+                                            activeTarget = activeTarget,
+                                            isCompact = false,
+                                            onOpenPane = viewModel::openPane,
+                                            onSaveHost = viewModel::saveHost,
+                                            onDeleteHost = viewModel::deleteHost,
+                                            onRetryHost = viewModel::retryHost,
+                                            onCreateSession = viewModel::createSessionAndOpen,
+                                            onRenameSession = viewModel::renameSession,
+                                            onDestroySession = viewModel::destroySession,
+                                            onCreateWindow = viewModel::createWindowAndOpen,
+                                            onOpenSettings = viewModel::navigateToSettings,
+                                        )
+                                    }
+                                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                    ) {
+                                        val ctrl = activeController
+                                        val target = activeTarget
+                                        if (ctrl != null && target != null) {
+                                            val session = viewModel.findSession(target.hostId, target.sessionId)
+                                            val win = viewModel.findWindow(target.hostId, target.sessionId, target.windowId)
+                                            TerminalWorkspaceScreen(
+                                                controller = ctrl,
+                                                session = session,
+                                                window = win,
+                                                activeBlockId = target.blockId,
+                                                palette = activePalette,
+                                                fontSizeSp = settings.fontSizeSp,
+                                                cursorShape = settings.cursorShape,
+                                                uploadProgress = uploadProgress,
+                                                showBackButton = false,
+                                                enablePredictiveBack = false,
+                                                onBack = { viewModel.navigateToHub() },
+                                                onSelectPane = { wid, bid ->
+                                                    viewModel.openPane(target.hostId, target.sessionId, wid, bid)
+                                                },
+                                                onSwipePane = viewModel::switchPaneByDelta,
+                                                onCreateWindow = { viewModel.createWindowAndOpen(target.hostId, target.sessionId) },
+                                                onCloseWindow = { wid -> viewModel.closeWindow(target.hostId, target.sessionId, wid) },
+                                                onSplitPane = viewModel::splitActivePane,
+                                                onClosePane = { bid -> viewModel.closePane(target.hostId, target.sessionId, target.windowId, bid) },
+                                                onFontSizeChange = viewModel::setFontSize,
+                                                onUploadUri = viewModel::uploadFileUri,
+                                                onCopiedToast = viewModel::notifyUser,
+                                            )
+                                        } else {
+                                            EmptyTabletTerminalPane()
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Phone-first compact stack with Predictive Back
+                                AnimatedContent(
+                                    targetState = screen,
+                                    transitionSpec = {
+                                        fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                                    },
+                                    label = "rexpal_screen",
+                                ) { targetScreen ->
+                                    val ctrl = activeController
+                                    val target = activeTarget
+                                    if (targetScreen == AppScreen.TERMINAL && ctrl != null && target != null) {
+                                        val session = viewModel.findSession(target.hostId, target.sessionId)
+                                        val win = viewModel.findWindow(target.hostId, target.sessionId, target.windowId)
+                                        TerminalWorkspaceScreen(
+                                            controller = ctrl,
+                                            session = session,
+                                            window = win,
+                                            activeBlockId = target.blockId,
+                                            palette = activePalette,
+                                            fontSizeSp = settings.fontSizeSp,
+                                            cursorShape = settings.cursorShape,
+                                            uploadProgress = uploadProgress,
+                                            showBackButton = true,
+                                            enablePredictiveBack = true,
+                                            onBack = { viewModel.navigateToHub() },
+                                            onSelectPane = { wid, bid ->
+                                                viewModel.openPane(target.hostId, target.sessionId, wid, bid)
+                                            },
+                                            onSwipePane = viewModel::switchPaneByDelta,
+                                            onCreateWindow = { viewModel.createWindowAndOpen(target.hostId, target.sessionId) },
+                                            onCloseWindow = { wid -> viewModel.closeWindow(target.hostId, target.sessionId, wid) },
+                                            onSplitPane = viewModel::splitActivePane,
+                                            onClosePane = { bid -> viewModel.closePane(target.hostId, target.sessionId, target.windowId, bid) },
+                                            onFontSizeChange = viewModel::setFontSize,
+                                            onUploadUri = viewModel::uploadFileUri,
+                                            onCopiedToast = viewModel::notifyUser,
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .statusBarsPadding()
+                                                .navigationBarsPadding(),
+                                        ) {
+                                            HubScreen(
+                                                snapshots = snapshots,
+                                                tailscaleStatus = tailscaleStatus,
+                                                activeTarget = activeTarget,
+                                                isCompact = true,
+                                                onOpenPane = viewModel::openPane,
+                                                onSaveHost = viewModel::saveHost,
+                                                onDeleteHost = viewModel::deleteHost,
+                                                onRetryHost = viewModel::retryHost,
+                                                onCreateSession = viewModel::createSessionAndOpen,
+                                                onRenameSession = viewModel::renameSession,
+                                                onDestroySession = viewModel::destroySession,
+                                                onCreateWindow = viewModel::createWindowAndOpen,
+                                                onOpenSettings = viewModel::navigateToSettings,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyTabletTerminalPane() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "Select a session tab from the sidebar to open its terminal",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

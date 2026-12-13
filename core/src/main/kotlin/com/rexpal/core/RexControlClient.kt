@@ -1,0 +1,913 @@
+package com.rexpal.core
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.min
+
+class RexRpcException(
+    val code: String,
+    override val message: String,
+    val status: Int = 500,
+) : Exception("$code: $message")
+
+class RexControlClient(
+    val host: RexHost,
+    private val endpoint: ResolvedEndpoint,
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val appVersion: String = "0.1.0",
+) {
+    companion object {
+        const val SUBPROTOCOL = "rex.control.v1"
+        const val CLIENT_API_MAX = 19
+        const val CLIENT_API_MIN = 7
+        private const val REQUEST_TIMEOUT_MS = 15_000L
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val reqCounter = AtomicLong(0L)
+    private val started = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var reconnectToken: String? = null
+    @Volatile private var serverInfo: ServerInfo? = null
+    @Volatile private var reconnectJob: Job? = null
+    private val attachedSessions = ConcurrentHashMap.newKeySet<String>()
+
+    private data class WriteItem(
+        val sessionId: String,
+        val blockId: String,
+        val text: String,
+    )
+
+    private val writeQueue = Channel<WriteItem>(capacity = 256)
+
+    private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _sessions = MutableStateFlow<List<SessionInfo>>(emptyList())
+    val sessions: StateFlow<List<SessionInfo>> = _sessions.asStateFlow()
+
+    private val sessionMap = ConcurrentHashMap<String, SessionInfo>()
+    private val metadataCache = ConcurrentHashMap<String, PaneMetadata>()
+
+    private data class PaneMetadata(
+        val title: String? = null,
+        val pwd: String? = null,
+        val processName: String? = null,
+        val status: ProgramStatus? = null,
+    )
+
+    init {
+        // Strict FIFO serialization for terminal writes, because Rex executes terminal.write concurrently.
+        scope.launch {
+            for (item in writeQueue) {
+                val limit = ((serverInfo?.maxMessageBytes ?: 65_536) / 4).coerceAtLeast(4096)
+                var offset = 0
+                while (offset < item.text.length) {
+                    val end = min(offset + limit, item.text.length)
+                    val chunk = item.text.substring(offset, end)
+                    offset = end
+                    runCatching {
+                        call(
+                            method = "com.superlogical.terminal.write",
+                            payload = JSONObject()
+                                .put("session_id", item.sessionId)
+                                .put("block_id", item.blockId)
+                                .put("args", JSONObject().put("data", chunk)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun connect() {
+        if (closed.get()) return
+        if (!started.compareAndSet(false, true)) {
+            if (_connectionState.value is ConnectionState.Error || _connectionState.value is ConnectionState.Disconnected) {
+                openSocket(attempt = 0)
+            }
+            return
+        }
+        openSocket(attempt = 0)
+    }
+
+    fun disconnect() {
+        closed.set(true)
+        reconnectJob?.cancel()
+        writeQueue.close()
+        failAllPending(IllegalStateException("Client disconnected"))
+        socket?.close(1000, "User disconnected")
+        socket = null
+        _connectionState.value = ConnectionState.Disconnected
+        scope.cancel()
+    }
+
+    fun retryNow() {
+        if (closed.get()) return
+        reconnectJob?.cancel()
+        openSocket(attempt = 0)
+    }
+
+    fun enqueueWrite(sessionId: String, blockId: String, text: String) {
+        if (text.isEmpty() || closed.get()) return
+        writeQueue.trySend(WriteItem(sessionId, blockId, text))
+    }
+
+    fun currentServerInfo(): ServerInfo? = serverInfo
+
+    fun dataWebSocketUrl(): String = endpoint.dataWsUrl
+
+    fun okHttpClient(): OkHttpClient = httpClient
+
+    private fun openSocket(attempt: Int) {
+        if (closed.get()) return
+        socket?.cancel()
+        _connectionState.value = if (attempt == 0) {
+            ConnectionState.Connecting
+        } else {
+            ConnectionState.Reconnecting(attempt, null)
+        }
+
+        val req = Request.Builder()
+            .url(endpoint.controlWsUrl)
+            .header("Sec-WebSocket-Protocol", SUBPROTOCOL)
+            .build()
+
+        val ws = httpClient.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val hello = JSONObject()
+                        .put("type", "hello")
+                        .put("api_revision", CLIENT_API_MAX)
+                        .put("api_min_revision", CLIENT_API_MIN)
+                        .put(
+                            "client",
+                            JSONObject()
+                                .put("kind", "app")
+                                .put("platform", "other")
+                                .put("name", "RexPal")
+                                .put("version", appVersion),
+                        )
+                    reconnectToken?.let { hello.put("reconnect_token", it) }
+                    webSocket.send(hello.toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    when (msg.optString("type")) {
+                        "welcome" -> handleWelcome(msg)
+                        "response" -> handleResponse(msg)
+                        "event" -> handleEvent(msg)
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (socket !== webSocket) return
+                    val httpCode = response?.code
+                    val errMsg = when {
+                        httpCode == 403 -> "Access refused by Rex server (403). Check Tailscale identity or server permissions."
+                        endpoint.isTailscale && (t.message?.contains("Unable to resolve host", true) == true ||
+                            t.message?.contains("Failed to connect", true) == true) ->
+                            "Could not reach ${endpoint.host}. Make sure the Tailscale app is connected."
+                        else -> t.message ?: "Connection failed"
+                    }
+                    failAllPending(t)
+                    if (httpCode == 403) {
+                        _connectionState.value = ConnectionState.Error(errMsg, isAuthDenied = true)
+                    } else {
+                        scheduleReconnect(attempt + 1, errMsg)
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (socket !== webSocket) return
+                    failAllPending(IllegalStateException("WebSocket closed ($code): $reason"))
+                    if (!closed.get()) {
+                        if (code == 1000) {
+                            _connectionState.value = ConnectionState.Disconnected
+                        } else {
+                            scheduleReconnect(attempt + 1, reason.ifBlank { "Closed ($code)" })
+                        }
+                    }
+                }
+            },
+        )
+        socket = ws
+    }
+
+    private fun scheduleReconnect(nextAttempt: Int, reason: String?) {
+        if (closed.get()) return
+        _connectionState.value = ConnectionState.Reconnecting(nextAttempt, reason)
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            val backoffMs = min(15_000L, 1_000L * (1L shl min(nextAttempt - 1, 4)))
+            delay(backoffMs)
+            openSocket(nextAttempt)
+        }
+    }
+
+    private fun handleWelcome(msg: JSONObject) {
+        val clientObj = msg.optJSONObject("client")
+        val limitsObj = msg.optJSONObject("limits")
+        val info = ServerInfo(
+            apiRevision = msg.optInt("api_revision", CLIENT_API_MIN),
+            serverRevision = msg.optInt("api_server_revision", msg.optInt("api_revision", CLIENT_API_MIN)),
+            clientId = clientObj?.optString("id").orEmpty(),
+            maxMessageBytes = limitsObj?.optInt("max_message_bytes", 1_048_576) ?: 1_048_576,
+        )
+        reconnectToken = clientObj?.optString("reconnect_token")?.takeIf { it.isNotBlank() }
+        serverInfo = info
+        _connectionState.value = ConnectionState.Connected(info)
+
+        scope.launch {
+            runCatching { bootstrapAndSync() }
+        }
+    }
+
+    private suspend fun bootstrapAndSync() {
+        val bootstrap = runCatching {
+            call(
+                method = "session.bootstrap",
+                payload = JSONObject().put("event_scope", "all"),
+            )
+        }.getOrNull()
+
+        val sessionsArr = bootstrap?.optJSONArray("sessions")
+            ?: runCatching {
+                call(
+                    method = "session.attach_all",
+                    payload = JSONObject().put("event_scope", "all"),
+                ).optJSONArray("sessions")
+            }.getOrNull()
+            ?: runCatching {
+                call("session.list", JSONObject()).optJSONArray("sessions")
+            }.getOrNull()
+
+        val ids = mutableListOf<String>()
+        if (sessionsArr != null) {
+            for (i in 0 until sessionsArr.length()) {
+                val s = sessionsArr.optJSONObject(i) ?: continue
+                val sid = s.optString("session_id").ifBlank { s.optString("id") }
+                if (sid.isNotBlank()) {
+                    ids.add(sid)
+                    val label = s.optString("label").takeIf { it.isNotBlank() }
+                    val existing = sessionMap[sid]
+                    sessionMap[sid] = existing?.copy(label = label ?: existing.label)
+                        ?: SessionInfo(sessionId = sid, label = label)
+                }
+            }
+        }
+        // Remove stale sessions no longer on the server
+        sessionMap.keys.retainAll(ids.toSet())
+        publishSessions()
+
+        // Fetch full view + metadata for every session
+        for (sid in ids) {
+            runCatching { refreshSessionView(sid) }
+        }
+
+        // Re-attach any sessions that were previously attached before a drop
+        for (sid in attachedSessions.toList()) {
+            if (sessionMap.containsKey(sid)) {
+                runCatching { attachSession(sid) }
+            }
+        }
+    }
+
+    private fun handleResponse(msg: JSONObject) {
+        val id = msg.optString("id")
+        val deferred = pending.remove(id) ?: return
+        val err = msg.optJSONObject("error")
+        if (err != null) {
+            deferred.completeExceptionally(
+                RexRpcException(
+                    code = err.optString("code", "internal"),
+                    message = err.optString("message", "Unknown Rex error"),
+                    status = err.optInt("status", 500),
+                ),
+            )
+        } else {
+            deferred.complete(msg.optJSONObject("payload") ?: JSONObject())
+        }
+    }
+
+    private fun handleEvent(msg: JSONObject) {
+        val outer = msg.optJSONObject("payload") ?: return
+        val eventType = outer.optString("type")
+        val payload = outer.optJSONObject("payload") ?: JSONObject()
+
+        when (eventType) {
+            "session_created" -> {
+                val sid = payload.optString("session_id").ifBlank { payload.optString("id") }
+                if (sid.isNotBlank()) {
+                    scope.launch { runCatching { refreshSessionView(sid) } }
+                }
+            }
+            "session_destroyed" -> {
+                val sid = payload.optString("session_id").ifBlank { payload.optString("id") }
+                if (sid.isNotBlank()) {
+                    sessionMap.remove(sid)
+                    attachedSessions.remove(sid)
+                    publishSessions()
+                }
+            }
+            "session_event" -> {
+                val sid = payload.optString("session_id")
+                val inner = payload.optJSONObject("event") ?: return
+                val innerType = inner.optString("type")
+                val innerPayload = inner.optJSONObject("payload") ?: JSONObject()
+                handleSessionEvent(sid, innerType, innerPayload)
+            }
+        }
+    }
+
+    private fun handleSessionEvent(sessionId: String, type: String, payload: JSONObject) {
+        if (sessionId.isBlank()) return
+        when (type) {
+            "session_destroyed" -> {
+                sessionMap.remove(sessionId)
+                attachedSessions.remove(sessionId)
+                publishSessions()
+            }
+            "session_label_changed" -> {
+                val label = payload.optString("label").takeIf { it.isNotBlank() }
+                sessionMap[sessionId]?.let {
+                    sessionMap[sessionId] = it.copy(label = label)
+                    publishSessions()
+                }
+            }
+            "session_view_changed", "window_created", "window_closed", "block_created", "block_closed" -> {
+                scope.launch { runCatching { refreshSessionView(sessionId) } }
+            }
+            "block_owner_changed" -> {
+                val blockId = payload.optString("block_id")
+                val owner = payload.optString("owner").takeIf { it.isNotBlank() }
+                updatePane(sessionId, blockId) { it.copy(ownerClientId = owner) }
+            }
+            "block_event" -> {
+                val blockId = payload.optString("block_id")
+                val name = payload.optString("name")
+                val evPayload = payload.optJSONObject("payload") ?: JSONObject()
+                handleBlockEvent(sessionId, blockId, name, evPayload)
+            }
+        }
+    }
+
+    private fun handleBlockEvent(sessionId: String, blockId: String, name: String, payload: JSONObject) {
+        if (blockId.isBlank()) return
+        val prev = metadataCache[blockId] ?: PaneMetadata()
+        val updated = when (name) {
+            "title_changed" -> prev.copy(title = payload.optString("title").takeIf { it.isNotBlank() })
+            "pwd_changed" -> prev.copy(pwd = payload.optString("pwd").ifBlank { payload.optString("path") }.takeIf { it.isNotBlank() })
+            "process_changed" -> {
+                val fg = payload.optJSONObject("foreground")?.optString("name")
+                    ?: payload.optString("name")
+                    ?: payload.optString("process")
+                prev.copy(processName = fg.takeIf { it.isNotBlank() })
+            }
+            "program_status_changed" -> prev.copy(status = parseProgramStatus(payload))
+            "program_status_removed" -> prev.copy(status = null)
+            else -> prev
+        }
+        metadataCache[blockId] = updated
+        updatePane(sessionId, blockId) { pane ->
+            pane.copy(
+                title = updated.title ?: pane.title,
+                pwd = updated.pwd ?: pane.pwd,
+                processName = updated.processName ?: pane.processName,
+                status = updated.status,
+            )
+        }
+    }
+
+    private fun updatePane(sessionId: String, blockId: String, transform: (PaneInfo) -> PaneInfo) {
+        val current = sessionMap[sessionId] ?: return
+        val updatedWindows = current.windows.map { win ->
+            if (win.panes.any { it.blockId == blockId }) {
+                win.copy(panes = win.panes.map { if (it.blockId == blockId) transform(it) else it })
+            } else {
+                win
+            }
+        }
+        sessionMap[sessionId] = current.copy(windows = updatedWindows)
+        publishSessions()
+    }
+
+    private fun publishSessions() {
+        _sessions.value = sessionMap.values.sortedBy { it.displayTitle.lowercase() }
+    }
+
+    suspend fun call(method: String, payload: JSONObject = JSONObject()): JSONObject {
+        val ws = socket ?: throw IllegalStateException("Not connected to ${host.name}")
+        val id = "r${reqCounter.incrementAndGet()}"
+        val deferred = CompletableDeferred<JSONObject>()
+        pending[id] = deferred
+
+        val envelope = JSONObject()
+            .put("type", "request")
+            .put("id", id)
+            .put("method", method)
+            .put("payload", payload)
+
+        if (!ws.send(envelope.toString())) {
+            pending.remove(id)
+            throw IllegalStateException("Failed to send RPC $method")
+        }
+
+        return try {
+            withTimeout(REQUEST_TIMEOUT_MS) { deferred.await() }
+        } catch (t: Throwable) {
+            pending.remove(id)
+            throw t
+        }
+    }
+
+    suspend fun refreshSessionView(sessionId: String): SessionInfo {
+        val payload = call("session.view", JSONObject().put("session_id", sessionId))
+        val parsed = parseSessionView(sessionId, payload)
+        sessionMap[sessionId] = parsed
+        publishSessions()
+
+        // Hydrate terminal metadata (title, pwd, process, program_status) in parallel-safe sequence
+        for (win in parsed.windows) {
+            for (pane in win.panes) {
+                if (!metadataCache.containsKey(pane.blockId)) {
+                    scope.launch { hydratePaneMetadata(sessionId, pane.blockId) }
+                }
+            }
+        }
+        return parsed
+    }
+
+    private suspend fun hydratePaneMetadata(sessionId: String, blockId: String) {
+        val title = runCatching {
+            callBlock("com.superlogical.terminal.title", sessionId, blockId).optString("title").takeIf { it.isNotBlank() }
+        }.getOrNull()
+        val pwd = runCatching {
+            val res = callBlock("com.superlogical.terminal.pwd", sessionId, blockId)
+            res.optString("pwd").ifBlank { res.optString("path") }.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        val process = runCatching {
+            val res = callBlock("com.superlogical.terminal.process", sessionId, blockId)
+            res.optJSONObject("foreground")?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: res.optString("name").takeIf { it.isNotBlank() }
+        }.getOrNull()
+        val status = runCatching {
+            val res = callBlock("com.superlogical.terminal.program_status", sessionId, blockId)
+            val records = res.optJSONArray("records")
+            if (records != null && records.length() > 0) {
+                parseProgramStatus(records.optJSONObject(records.length() - 1) ?: res)
+            } else {
+                parseProgramStatus(res)
+            }
+        }.getOrNull()
+
+        val meta = PaneMetadata(title = title, pwd = pwd, processName = process, status = status)
+        metadataCache[blockId] = meta
+        updatePane(sessionId, blockId) { pane ->
+            pane.copy(
+                title = meta.title ?: pane.title,
+                pwd = meta.pwd ?: pane.pwd,
+                processName = meta.processName ?: pane.processName,
+                status = meta.status ?: pane.status,
+            )
+        }
+    }
+
+    private suspend fun callBlock(
+        method: String,
+        sessionId: String,
+        blockId: String,
+        args: JSONObject = JSONObject(),
+    ): JSONObject = call(
+        method = method,
+        payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("block_id", blockId)
+            .put("args", args),
+    )
+
+    suspend fun attachSession(sessionId: String): SessionInfo {
+        val res = call("session.attach", JSONObject().put("session_id", sessionId))
+        attachedSessions.add(sessionId)
+        val viewObj = res.optJSONObject("view") ?: res
+        val parsed = parseSessionView(sessionId, viewObj)
+        sessionMap[sessionId] = parsed
+        publishSessions()
+        return parsed
+    }
+
+    suspend fun detachSession(sessionId: String) {
+        attachedSessions.remove(sessionId)
+        runCatching { call("session.detach", JSONObject().put("session_id", sessionId)) }
+    }
+
+    suspend fun createSession(label: String? = null): SessionInfo {
+        val payload = JSONObject().put(
+            "initial_windows",
+            JSONArray().put(
+                JSONObject().put(
+                    "layout",
+                    JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell")),
+                ),
+            ),
+        )
+        if (!label.isNullOrBlank()) payload.put("label", label.trim())
+        val res = call("session.create", payload)
+        val sid = res.optString("session_id").ifBlank { res.optString("id") }
+        return refreshSessionView(sid)
+    }
+
+    suspend fun renameSession(sessionId: String, label: String) {
+        call("session.set_label", JSONObject().put("session_id", sessionId).put("label", label.trim()))
+        sessionMap[sessionId]?.let {
+            sessionMap[sessionId] = it.copy(label = label.trim())
+            publishSessions()
+        }
+    }
+
+    suspend fun destroySession(sessionId: String) {
+        call("session.destroy", JSONObject().put("session_id", sessionId))
+        sessionMap.remove(sessionId)
+        attachedSessions.remove(sessionId)
+        publishSessions()
+    }
+
+    suspend fun createWindow(sessionId: String, label: String? = null): String {
+        val payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("focus", false)
+            .put(
+                "layout",
+                JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell")),
+            )
+        if (!label.isNullOrBlank()) payload.put("window_label", label.trim())
+        val res = call("session.new_window", payload)
+        val windowId = res.optString("window_id")
+        refreshSessionView(sessionId)
+        return windowId
+    }
+
+    suspend fun renameWindow(sessionId: String, windowId: String, label: String) {
+        call(
+            "session.set_window_label",
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("window_id", windowId)
+                .put("label", label.trim()),
+        )
+        refreshSessionView(sessionId)
+    }
+
+    suspend fun closeWindow(sessionId: String, windowId: String) {
+        call("session.close_window", JSONObject().put("session_id", sessionId).put("window_id", windowId))
+        refreshSessionView(sessionId)
+    }
+
+    suspend fun splitPane(
+        sessionId: String,
+        anchorBlockId: String,
+        direction: SplitDirection,
+        ratio: Double = 0.5,
+    ): String? {
+        val payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("anchor_id", anchorBlockId)
+            .put("direction", direction.wireValue)
+            .put("side", "after")
+            .put("ratio", ratio)
+            .put("focus", false)
+            .put(
+                "layout",
+                JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell")),
+            )
+        val res = call("session.new_split", payload)
+        val newIds = res.optJSONArray("block_ids")
+        val newBlockId = if (newIds != null && newIds.length() > 0) newIds.optString(0) else null
+        refreshSessionView(sessionId)
+        return newBlockId
+    }
+
+    suspend fun renamePane(sessionId: String, blockId: String, label: String) {
+        call(
+            "session.set_block_label",
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put("label", label.trim()),
+        )
+        refreshSessionView(sessionId)
+    }
+
+    suspend fun closePane(sessionId: String, blockId: String) {
+        call("block.close", JSONObject().put("session_id", sessionId).put("block_id", blockId))
+        refreshSessionView(sessionId)
+    }
+
+    suspend fun ownBlock(sessionId: String, blockId: String, take: Boolean = true): String? {
+        val res = call(
+            "session.own_block",
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("block_ids", JSONArray().put(blockId))
+                .put("mode", if (take) "take" else "request"),
+        )
+        val blocks = res.optJSONArray("blocks")
+        val owner = blocks?.optJSONObject(0)?.optString("owner")?.takeIf { it.isNotBlank() }
+        updatePane(sessionId, blockId) { it.copy(ownerClientId = owner) }
+        return owner
+    }
+
+    suspend fun disownBlock(sessionId: String, blockId: String? = null) {
+        val payload = JSONObject().put("session_id", sessionId)
+        if (blockId != null) {
+            payload.put("block_ids", JSONArray().put(blockId))
+        }
+        call("session.disown_block", payload)
+        if (blockId != null) {
+            updatePane(sessionId, blockId) { it.copy(ownerClientId = null) }
+        }
+    }
+
+    suspend fun resizeTerminal(
+        sessionId: String,
+        blockId: String,
+        columns: Int,
+        rows: Int,
+        cellWidthPx: Int = 0,
+        cellHeightPx: Int = 0,
+    ) {
+        val args = JSONObject()
+            .put("columns", columns.coerceAtLeast(10))
+            .put("rows", rows.coerceAtLeast(4))
+        if (cellWidthPx > 0) args.put("cell_width_px", cellWidthPx)
+        if (cellHeightPx > 0) args.put("cell_height_px", cellHeightPx)
+        callBlock("com.superlogical.terminal.resize", sessionId, blockId, args)
+    }
+
+    suspend fun sendPaste(sessionId: String, blockId: String, text: String) {
+        call(
+            "block.event",
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put(
+                    "event",
+                    JSONObject()
+                        .put("type", "paste")
+                        .put("payload", JSONObject().put("text", text)),
+                ),
+        )
+    }
+
+    suspend fun setTerminalTheme(
+        sessionId: String,
+        blockId: String,
+        scheme: String,
+        backgroundHex: String,
+        foregroundHex: String,
+        cursorHex: String,
+        paletteHex: List<String>,
+    ) {
+        val pal = JSONArray()
+        paletteHex.forEachIndexed { i, hex -> pal.put("$i=$hex") }
+        callBlock(
+            "com.superlogical.terminal.set_theme",
+            sessionId,
+            blockId,
+            JSONObject()
+                .put("scheme", scheme)
+                .put("background", backgroundHex)
+                .put("foreground", foregroundHex)
+                .put("cursor", cursorHex)
+                .put("palette", pal),
+        )
+    }
+
+    suspend fun requestDataTicket(
+        sessionId: String,
+        blockId: String,
+        subprotocol: String = RexDataProtocol.SUBPROTOCOL_TERMINAL,
+        dataRefId: String = "terminal",
+    ): DataTicket {
+        val res = call(
+            "data.connect",
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("block_id", blockId)
+                .put("data_ref_id", dataRefId)
+                .put("subprotocol", subprotocol),
+        )
+        return DataTicket(
+            ticket = res.getString("ticket"),
+            expiresInMs = res.optLong("expires_in_ms", 60_000L),
+        )
+    }
+
+    suspend fun beginUpload(
+        sessionId: String,
+        blockId: String,
+        fileName: String,
+        sizeBytes: Long,
+    ): DataTicket {
+        val ref = "upload:${UUID.randomUUID()}"
+        val res = callBlock(
+            "com.superlogical.terminal.upload_begin",
+            sessionId,
+            blockId,
+            JSONObject()
+                .put("ref", ref)
+                .put("name", fileName)
+                .put("size", sizeBytes),
+        )
+        return DataTicket(
+            ticket = res.getString("ticket"),
+            expiresInMs = res.optLong("expires_in_ms", 60_000L),
+        )
+    }
+
+    private fun failAllPending(error: Throwable) {
+        val keys = pending.keys.toList()
+        for (k in keys) {
+            pending.remove(k)?.completeExceptionally(error)
+        }
+    }
+
+    private fun parseSessionView(fallbackSessionId: String, view: JSONObject): SessionInfo {
+        val sid = view.optString("session_id").ifBlank { fallbackSessionId }
+        val label = view.optString("label").takeIf { it.isNotBlank() }
+        val revision = view.optLong("revision", 0L)
+        val activeWindowId = view.optString("active_window_id").takeIf { it.isNotBlank() }
+
+        val windowsArr = view.optJSONArray("windows") ?: JSONArray()
+        val windows = mutableListOf<WindowInfo>()
+        for (i in 0 until windowsArr.length()) {
+            val w = windowsArr.optJSONObject(i) ?: continue
+            val winId = w.optString("window_id").ifBlank { w.optString("id") }
+            val winLabel = w.optString("label").takeIf { it.isNotBlank() }
+            val focusedBlockId = w.optString("focused_block_id").takeIf { it.isNotBlank() }
+            val zoomedBlockId = w.optString("zoomed_block_id").takeIf { it.isNotBlank() }
+
+            val panes = mutableListOf<PaneInfo>()
+            val layers = w.optJSONArray("layers")
+            if (layers != null && layers.length() > 0) {
+                for (li in 0 until layers.length()) {
+                    val layer = layers.optJSONObject(li) ?: continue
+                    val isFloating = layer.optString("kind").equals("floating", true) || li > 0
+                    val rectMap = mutableMapOf<String, RectFraction>()
+                    layer.optJSONObject("layout")?.let { collectLayoutRects(it, RectFraction.Full, rectMap) }
+
+                    val blocksArr = layer.optJSONArray("blocks")
+                    if (blocksArr != null) {
+                        for (bi in 0 until blocksArr.length()) {
+                            val b = blocksArr.optJSONObject(bi) ?: continue
+                            val bid = b.optString("block_id").ifBlank { b.optString("id") }
+                            if (bid.isBlank()) continue
+                            val cached = metadataCache[bid]
+                            val rectObj = b.optJSONObject("rect")
+                            val rect = if (rectObj != null) {
+                                parseRect(rectObj)
+                            } else {
+                                rectMap[bid] ?: RectFraction.Full
+                            }
+                            panes.add(
+                                PaneInfo(
+                                    blockId = bid,
+                                    label = b.optString("label").takeIf { it.isNotBlank() },
+                                    title = cached?.title ?: b.optString("title").takeIf { it.isNotBlank() },
+                                    pwd = cached?.pwd ?: b.optString("pwd").takeIf { it.isNotBlank() },
+                                    processName = cached?.processName ?: b.optString("process").takeIf { it.isNotBlank() },
+                                    ownerClientId = b.optString("owner").ifBlank { b.optString("owner_client_id") }.takeIf { it.isNotBlank() },
+                                    rect = rect,
+                                    status = cached?.status,
+                                    isFloating = isFloating,
+                                ),
+                            )
+                        }
+                    } else {
+                        for ((bid, rect) in rectMap) {
+                            val cached = metadataCache[bid]
+                            panes.add(
+                                PaneInfo(
+                                    blockId = bid,
+                                    title = cached?.title,
+                                    pwd = cached?.pwd,
+                                    processName = cached?.processName,
+                                    rect = rect,
+                                    status = cached?.status,
+                                    isFloating = isFloating,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            windows.add(
+                WindowInfo(
+                    windowId = winId,
+                    label = winLabel,
+                    focusedBlockId = focusedBlockId,
+                    zoomedBlockId = zoomedBlockId,
+                    panes = panes,
+                ),
+            )
+        }
+        return SessionInfo(
+            sessionId = sid,
+            label = label,
+            revision = revision,
+            activeWindowId = activeWindowId,
+            windows = windows,
+        )
+    }
+
+    private fun parseRect(obj: JSONObject): RectFraction = RectFraction(
+        x = obj.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f),
+        y = obj.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f),
+        w = obj.optDouble("w", obj.optDouble("width", 1.0)).toFloat().coerceIn(0.05f, 1f),
+        h = obj.optDouble("h", obj.optDouble("height", 1.0)).toFloat().coerceIn(0.05f, 1f),
+    )
+
+    private fun collectLayoutRects(node: JSONObject, bounds: RectFraction, out: MutableMap<String, RectFraction>) {
+        val blockId = node.optString("block_id").ifBlank { node.optJSONObject("block")?.optString("block_id").orEmpty() }
+        if (blockId.isNotBlank()) {
+            out[blockId] = bounds
+            return
+        }
+        val split = node.optJSONObject("split") ?: node
+        val first = split.optJSONObject("first") ?: split.optJSONObject("a")
+        val second = split.optJSONObject("second") ?: split.optJSONObject("b")
+        if (first != null && second != null) {
+            val ratio = split.optDouble("ratio", 0.5).toFloat().coerceIn(0.1f, 0.9f)
+            val vertical = split.optString("direction").equals("vertical", true)
+            if (vertical) {
+                val h1 = bounds.h * ratio
+                collectLayoutRects(first, bounds.copy(h = h1), out)
+                collectLayoutRects(second, bounds.copy(y = bounds.y + h1, h = bounds.h - h1), out)
+            } else {
+                val w1 = bounds.w * ratio
+                collectLayoutRects(first, bounds.copy(w = w1), out)
+                collectLayoutRects(second, bounds.copy(x = bounds.x + w1, w = bounds.w - w1), out)
+            }
+        }
+    }
+
+    private fun parseProgramStatus(obj: JSONObject): ProgramStatus? {
+        val state = obj.optString("state").ifBlank { obj.optString("status") }.lowercase()
+        val attention = obj.optBoolean("attention", false) ||
+            state in setOf("waiting", "input", "approval", "prompt", "needs_input", "attention")
+        val error = state in setOf("error", "failed")
+        val working = obj.optBoolean("working", false) ||
+            state in setOf("working", "running", "busy", "thinking", "active")
+
+        val activity = when {
+            attention -> ProgramActivity.WAITING
+            error -> ProgramActivity.ERROR
+            working -> ProgramActivity.WORKING
+            else -> ProgramActivity.IDLE
+        }
+        val program = obj.optString("program").ifBlank { obj.optString("name") }.takeIf { it.isNotBlank() }
+        val label = obj.optString("label").ifBlank { obj.optString("message") }.takeIf { it.isNotBlank() }
+        val detail = obj.optString("detail").takeIf { it.isNotBlank() }
+        if (activity == ProgramActivity.IDLE && program == null && label == null) return null
+        return ProgramStatus(activity = activity, program = program, label = label, detail = detail)
+    }
+}

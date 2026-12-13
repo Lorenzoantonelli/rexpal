@@ -1,0 +1,557 @@
+package com.rexpal.terminal
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.text.InputType
+import android.util.TypedValue
+import android.view.GestureDetector
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.OverScroller
+import com.rexpal.data.CursorShape
+import com.rexpal.haptics.RexHaptics
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+data class TextSelection(
+    val startRow: Int,
+    val startCol: Int,
+    val endRow: Int,
+    val endCol: Int,
+)
+
+class TerminalSurfaceView(context: Context) : View(context) {
+    private val typefaces = TerminalFontLoader.loadTypefaces(context)
+
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = typefaces.regular
+        hinting = Paint.HINTING_ON
+    }
+    private val bgPaint = Paint()
+    private val decorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val selectionPaint = Paint()
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    private var frame: TerminalFrame? = null
+    private var palette: TerminalPalette = TerminalPalettes.resolve(TerminalPalettes.MATCH_APP_ID, appIsDark = true)
+    private var cursorShape: CursorShape = CursorShape.BLOCK
+    private var fontSizeSp: Float = 13f
+    private var cellWidth: Float = 18f
+    private var cellHeight: Float = 36f
+    private var baselineOffset: Float = 26f
+    private var topPaddingPx: Float = 0f
+    private var sidePaddingPx: Float = 0f
+
+    private var selection: TextSelection? = null
+    private var isDraggingSelection = false
+    private var scrollAccumY = 0f
+    private var wasScrolledBack = false
+    private var twoFingerStartX = 0f
+    private var twoFingerSwipeConsumed = false
+    private var lastHapticFontStep = 13
+
+    private val scroller = OverScroller(context)
+    private var lastFlingY = 0
+    private var haptics: RexHaptics? = null
+
+    var onSendText: ((String) -> Unit)? = null
+    var onGridMeasured: ((cols: Int, rows: Int, cellW: Int, cellH: Int) -> Unit)? = null
+    var onScrollLines: ((Int) -> Unit)? = null
+    var onScrollWheelMouse: ((up: Boolean, col: Int, row: Int) -> Unit)? = null
+    var isMouseTrackingProvider: (() -> Boolean)? = null
+    var onFontSizeChanged: ((Float) -> Unit)? = null
+    var onSwipePane: ((delta: Int) -> Unit)? = null
+    var onLinkLongPressed: ((url: String) -> Unit)? = null
+    var onSelectionChanged: ((String?) -> Unit)? = null
+    var hyperlinkLookup: ((col: Int, row: Int) -> String?)? = null
+    var kittyBitmapLookup: ((imageId: Int) -> android.graphics.Bitmap?)? = null
+    var modifierConsumer: (() -> Pair<Boolean, Boolean>)? = null
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        sidePaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6f, resources.displayMetrics)
+        topPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 4f, resources.displayMetrics)
+        measureFontMetrics()
+    }
+
+    fun attachHaptics(rexHaptics: RexHaptics) {
+        haptics = rexHaptics
+    }
+
+    fun updateStyle(newPalette: TerminalPalette, newFontSizeSp: Float, newCursorShape: CursorShape) {
+        var needsMeasure = false
+        if (abs(newFontSizeSp - fontSizeSp) > 0.05f) {
+            fontSizeSp = newFontSizeSp.coerceIn(9f, 24f)
+            lastHapticFontStep = fontSizeSp.roundToInt()
+            measureFontMetrics()
+            needsMeasure = true
+        }
+        palette = newPalette
+        cursorShape = newCursorShape
+        selectionPaint.color = newPalette.selectionBg
+        if (needsMeasure && width > 0 && height > 0) {
+            reportGridSize()
+        }
+        invalidate()
+    }
+
+    fun updateFrame(newFrame: TerminalFrame?) {
+        frame = newFrame
+        val nowScrolled = newFrame?.isScrolledBack == true
+        if (wasScrolledBack && !nowScrolled) {
+            haptics?.tick()
+        }
+        wasScrolledBack = nowScrolled
+        invalidate()
+    }
+
+    fun clearSelection() {
+        if (selection != null) {
+            selection = null
+            onSelectionChanged?.invoke(null)
+            invalidate()
+        }
+    }
+
+    fun showKeyboard() {
+        requestFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun measureFontMetrics() {
+        val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, resources.displayMetrics)
+        textPaint.textSize = px
+        textPaint.typeface = typefaces.regular
+        cellWidth = textPaint.measureText("M").coerceAtLeast(8f)
+        val fm = textPaint.fontMetrics
+        cellHeight = ceil((fm.descent - fm.ascent + fm.leading).toDouble()).toFloat().coerceAtLeast(14f)
+        baselineOffset = -fm.ascent
+    }
+
+    private fun reportGridSize() {
+        val availW = (width - sidePaddingPx * 2f).coerceAtLeast(cellWidth)
+        val availH = (height - topPaddingPx * 2f).coerceAtLeast(cellHeight)
+        val cols = floor(availW / cellWidth).toInt().coerceAtLeast(10)
+        val rows = floor(availH / cellHeight).toInt().coerceAtLeast(4)
+        onGridMeasured?.invoke(cols, rows, cellWidth.roundToInt(), cellHeight.roundToInt())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            reportGridSize()
+        }
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
+        return object : BaseInputConnection(this, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val str = text?.toString().orEmpty()
+                if (str.isNotEmpty()) {
+                    val (ctrl, alt) = modifierConsumer?.invoke() ?: (false to false)
+                    val encoded = TerminalKeyEncoder.applyModifiersToText(str, ctrl = ctrl, alt = alt)
+                    onSendText?.invoke(encoded)
+                }
+                return true
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (beforeLength > 0) {
+                    repeat(beforeLength) { onSendText?.invoke("\u007F") }
+                }
+                return true
+            }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    val (ctrl, alt) = modifierConsumer?.invoke() ?: (false to false)
+                    val encoded = TerminalKeyEncoder.encodeAndroidKeyEvent(event, stickyCtrl = ctrl, stickyAlt = alt)
+                    if (encoded != null) {
+                        onSendText?.invoke(encoded)
+                        return true
+                    }
+                }
+                return super.sendKeyEvent(event)
+            }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val (ctrl, alt) = modifierConsumer?.invoke() ?: (false to false)
+        val encoded = TerminalKeyEncoder.encodeAndroidKeyEvent(event, stickyCtrl = ctrl, stickyAlt = alt)
+        if (encoded != null) {
+            onSendText?.invoke(encoded)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val next = (fontSizeSp * detector.scaleFactor).coerceIn(9f, 24f)
+                val step = next.roundToInt()
+                if (step != lastHapticFontStep) {
+                    lastHapticFontStep = step
+                    haptics?.tick()
+                }
+                fontSizeSp = next
+                measureFontMetrics()
+                reportGridSize()
+                onFontSizeChanged?.invoke(next)
+                invalidate()
+                return true
+            }
+        },
+    )
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean {
+                if (!scroller.isFinished) scroller.forceFinished(true)
+                return true
+            }
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (selection != null) {
+                    clearSelection()
+                    return true
+                }
+                showKeyboard()
+                return true
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float,
+            ): Boolean {
+                if (scaleDetector.isInProgress || isDraggingSelection) return false
+                scrollAccumY += distanceY
+                val lines = (scrollAccumY / cellHeight).toInt()
+                if (lines != 0) {
+                    scrollAccumY -= lines * cellHeight
+                    dispatchVerticalScroll(lines, e2.x, e2.y)
+                }
+                return true
+            }
+
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float,
+            ): Boolean {
+                if (scaleDetector.isInProgress || isDraggingSelection) return false
+                if (abs(velocityY) > abs(velocityX) * 1.2f) {
+                    lastFlingY = 0
+                    scroller.fling(0, 0, 0, (-velocityY).roundToInt(), 0, 0, -50_000, 50_000)
+                    postInvalidateOnAnimation()
+                    return true
+                }
+                return false
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                val (col, row) = pixelToCell(e.x, e.y)
+                haptics?.longPress()
+                val link = findLinkAt(col, row)
+                if (link != null) {
+                    onLinkLongPressed?.invoke(link)
+                    return
+                }
+                selectWordAt(col, row)
+                isDraggingSelection = true
+            }
+        },
+    )
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+
+        // Two-finger horizontal swipe switches split panes cleanly
+        if (event.pointerCount == 2 && !scaleDetector.isInProgress) {
+            val midX = (event.getX(0) + event.getX(1)) / 2f
+            when (event.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    twoFingerStartX = midX
+                    twoFingerSwipeConsumed = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!twoFingerSwipeConsumed) {
+                        val dx = midX - twoFingerStartX
+                        val threshold = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 56f, resources.displayMetrics)
+                        if (abs(dx) > threshold) {
+                            twoFingerSwipeConsumed = true
+                            haptics?.switchPane()
+                            onSwipePane?.invoke(if (dx < 0) 1 else -1)
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
+        if (isDraggingSelection) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val (col, row) = pixelToCell(event.x, event.y)
+                    selection?.let { sel ->
+                        val next = sel.copy(endRow = row, endCol = col)
+                        if (next != sel) {
+                            selection = next
+                            haptics?.tick()
+                            notifySelectionText()
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDraggingSelection = false
+                    notifySelectionText()
+                    return true
+                }
+            }
+        }
+
+        gestureDetector.onTouchEvent(event)
+        return true
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            val curY = scroller.currY
+            val dy = curY - lastFlingY
+            lastFlingY = curY
+            scrollAccumY += dy
+            val lines = (scrollAccumY / cellHeight).toInt()
+            if (lines != 0) {
+                scrollAccumY -= lines * cellHeight
+                dispatchVerticalScroll(lines, width / 2f, height / 2f)
+            }
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun dispatchVerticalScroll(deltaRows: Int, x: Float, y: Float) {
+        if (isMouseTrackingProvider?.invoke() == true) {
+            val (col, row) = pixelToCell(x, y)
+            val up = deltaRows < 0
+            repeat(abs(deltaRows).coerceAtMost(5)) {
+                onScrollWheelMouse?.invoke(up, col, row)
+            }
+        } else {
+            onScrollLines?.invoke(deltaRows)
+        }
+    }
+
+    private fun pixelToCell(x: Float, y: Float): Pair<Int, Int> {
+        val f = frame ?: return 0 to 0
+        val col = ((x - sidePaddingPx) / cellWidth).toInt().coerceIn(0, (f.cols - 1).coerceAtLeast(0))
+        val row = ((y - topPaddingPx) / cellHeight).toInt().coerceIn(0, (f.rows - 1).coerceAtLeast(0))
+        return col to row
+    }
+
+    private fun findLinkAt(col: Int, row: Int): String? {
+        hyperlinkLookup?.invoke(col, row)?.takeIf { it.isNotBlank() }?.let { return it }
+        val f = frame ?: return null
+        val line = f.extractRowText(row)
+        if (line.isBlank()) return null
+        val regex = Regex("""https?://[^\s<>"')\]}]+""")
+        for (match in regex.findAll(line)) {
+            if (col in match.range) {
+                return match.value.trimEnd('.', ',', ';', ':')
+            }
+        }
+        return null
+    }
+
+    private fun selectWordAt(col: Int, row: Int) {
+        val f = frame ?: return
+        val line = f.extractRowText(row)
+        if (line.isEmpty()) return
+        val clamped = col.coerceIn(0, (line.length - 1).coerceAtLeast(0))
+        var start = clamped
+        var end = clamped
+        while (start > 0 && !line[start - 1].isWhitespace()) start--
+        while (end < line.lastIndex && !line[end + 1].isWhitespace()) end++
+        selection = TextSelection(row, start, row, end)
+        notifySelectionText()
+        invalidate()
+    }
+
+    private fun notifySelectionText() {
+        val sel = selection
+        val f = frame
+        if (sel == null || f == null) {
+            onSelectionChanged?.invoke(null)
+            return
+        }
+        val text = f.extractRangeText(sel.startRow, sel.startCol, sel.endRow, sel.endCol)
+        onSelectionChanged?.invoke(text.takeIf { it.isNotBlank() })
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val f = frame
+        val canvasBg = f?.defaultBg ?: palette.background
+        canvas.drawColor(canvasBg)
+        if (f == null) return
+
+        val cols = f.cols
+        val rows = f.rows
+        val sel = selection
+
+        // 1. Cell backgrounds & selection highlights
+        for (r in 0 until rows) {
+            val top = topPaddingPx + r * cellHeight
+            val bottom = top + cellHeight
+            for (c in 0 until cols) {
+                val bg = f.cellBg(r, c)
+                if (bg != 0 && bg != canvasBg) {
+                    bgPaint.color = bg
+                    val left = sidePaddingPx + c * cellWidth
+                    canvas.drawRect(left, top, left + cellWidth + 0.5f, bottom + 0.5f, bgPaint)
+                }
+                if (sel != null && isSelected(sel, r, c)) {
+                    val left = sidePaddingPx + c * cellWidth
+                    canvas.drawRect(left, top, left + cellWidth + 0.5f, bottom, selectionPaint)
+                }
+            }
+        }
+
+        // 2. Kitty graphics placements (below/inline with text)
+        if (f.placements.isNotEmpty()) {
+            val srcRect = Rect()
+            val dstRect = RectF()
+            for (p in f.placements) {
+                val bmp = kittyBitmapLookup?.invoke(p.imageId) ?: continue
+                if (bmp.isRecycled) continue
+                val sx = p.srcX.coerceIn(0, bmp.width)
+                val sy = p.srcY.coerceIn(0, bmp.height)
+                val sw = if (p.srcWidth > 0) p.srcWidth else bmp.width - sx
+                val sh = if (p.srcHeight > 0) p.srcHeight else bmp.height - sy
+                srcRect.set(sx, sy, (sx + sw).coerceAtMost(bmp.width), (sy + sh).coerceAtMost(bmp.height))
+                val dx = sidePaddingPx + p.viewportCol * cellWidth + p.offsetX
+                val dy = topPaddingPx + p.viewportRow * cellHeight + p.offsetY
+                val dw = p.pixelWidth.toFloat().coerceAtLeast(cellWidth)
+                val dh = p.pixelHeight.toFloat().coerceAtLeast(cellHeight)
+                dstRect.set(dx, dy, dx + dw, dy + dh)
+                canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+            }
+        }
+
+        // 3. Text glyphs & decorations
+        val sb = StringBuilder(8)
+        for (r in 0 until rows) {
+            val top = topPaddingPx + r * cellHeight
+            val baseline = top + baselineOffset
+            for (c in 0 until cols) {
+                val idx = r * cols + c
+                val flags = f.cells[idx * 4 + 3]
+                if ((flags and TerminalFrame.FLAG_TAIL) != 0) continue
+                if ((flags and TerminalFrame.FLAG_INVISIBLE) != 0) continue
+
+                val cp = f.cells[idx * 4]
+                val fg = f.cells[idx * 4 + 1]
+                val bold = (flags and TerminalFrame.FLAG_BOLD) != 0
+                val italic = (flags and TerminalFrame.FLAG_ITALIC) != 0
+                val faint = (flags and TerminalFrame.FLAG_FAINT) != 0
+                val underline = (flags and TerminalFrame.UNDERLINE_MASK) != 0 || (flags and TerminalFrame.FLAG_HYPERLINK) != 0
+                val strike = (flags and TerminalFrame.FLAG_STRIKETHROUGH) != 0
+                val widthCells = if ((flags and TerminalFrame.FLAG_WIDE) != 0) 2 else 1
+                val left = sidePaddingPx + c * cellWidth
+
+                if (cp != 0 && cp != 0x20) {
+                    textPaint.typeface = when {
+                        bold && italic -> typefaces.boldItalic
+                        bold -> typefaces.bold
+                        italic -> typefaces.italic
+                        else -> typefaces.regular
+                    }
+                    textPaint.color = fg
+                    textPaint.alpha = if (faint) 150 else 255
+
+                    sb.setLength(0)
+                    sb.appendCodePoint(cp)
+                    f.extraGraphemes[idx]?.forEach { extra -> sb.appendCodePoint(extra) }
+                    canvas.drawText(sb, 0, sb.length, left, baseline, textPaint)
+                }
+
+                if (underline) {
+                    decorPaint.color = fg
+                    decorPaint.alpha = if ((flags and TerminalFrame.FLAG_HYPERLINK) != 0) 170 else 230
+                    decorPaint.strokeWidth = (cellHeight * 0.06f).coerceAtLeast(1.5f)
+                    val uy = top + cellHeight - decorPaint.strokeWidth * 1.5f
+                    canvas.drawLine(left, uy, left + cellWidth * widthCells, uy, decorPaint)
+                }
+                if (strike) {
+                    decorPaint.color = fg
+                    decorPaint.alpha = 210
+                    decorPaint.strokeWidth = (cellHeight * 0.06f).coerceAtLeast(1.5f)
+                    val sy = top + cellHeight * 0.52f
+                    canvas.drawLine(left, sy, left + cellWidth * widthCells, sy, decorPaint)
+                }
+            }
+        }
+
+        // 4. Cursor
+        if (f.cursorVisible && !f.isScrolledBack && f.cursorX in 0 until cols && f.cursorY in 0 until rows) {
+            val cx = sidePaddingPx + f.cursorX * cellWidth
+            val cy = topPaddingPx + f.cursorY * cellHeight
+            cursorPaint.color = f.cursorColor
+            when (cursorShape) {
+                CursorShape.BLOCK -> {
+                    cursorPaint.alpha = 185
+                    canvas.drawRoundRect(cx, cy + 1f, cx + cellWidth, cy + cellHeight - 1f, 3f, 3f, cursorPaint)
+                }
+                CursorShape.BAR -> {
+                    cursorPaint.alpha = 245
+                    val w = (cellWidth * 0.16f).coerceAtLeast(3f)
+                    canvas.drawRoundRect(cx, cy + 1f, cx + w, cy + cellHeight - 1f, 2f, 2f, cursorPaint)
+                }
+                CursorShape.UNDERLINE -> {
+                    cursorPaint.alpha = 245
+                    val h = (cellHeight * 0.12f).coerceAtLeast(3f)
+                    canvas.drawRoundRect(cx, cy + cellHeight - h, cx + cellWidth, cy + cellHeight, 2f, 2f, cursorPaint)
+                }
+            }
+        }
+    }
+
+    private fun isSelected(sel: TextSelection, row: Int, col: Int): Boolean {
+        var r0 = sel.startRow
+        var c0 = sel.startCol
+        var r1 = sel.endRow
+        var c1 = sel.endCol
+        if (r0 > r1 || (r0 == r1 && c0 > c1)) {
+            r0 = sel.endRow; c0 = sel.endCol; r1 = sel.startRow; c1 = sel.startCol
+        }
+        if (row < r0 || row > r1) return false
+        if (row == r0 && col < c0) return false
+        if (row == r1 && col > c1) return false
+        return true
+    }
+}

@@ -1,0 +1,444 @@
+package com.rexpal.ui
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.rexpal.BuildConfig
+import com.rexpal.core.ConnectionState
+import com.rexpal.core.HostSnapshot
+import com.rexpal.core.PaneInfo
+import com.rexpal.core.RexAddressResolver
+import com.rexpal.core.RexControlClient
+import com.rexpal.core.RexFileUploader
+import com.rexpal.core.RexHost
+import com.rexpal.core.SessionInfo
+import com.rexpal.core.SplitDirection
+import com.rexpal.core.WindowInfo
+import com.rexpal.data.AppPreferences
+import com.rexpal.data.AppSettings
+import com.rexpal.data.CursorShape
+import com.rexpal.data.TailscaleDetector
+import com.rexpal.data.TailscaleStatus
+import com.rexpal.data.ThemeMode
+import com.rexpal.terminal.TerminalController
+import com.rexpal.terminal.TerminalPalettes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class ActiveTerminalTarget(
+    val hostId: String,
+    val sessionId: String,
+    val windowId: String,
+    val blockId: String,
+)
+
+data class UploadProgress(
+    val fileName: String,
+    val fraction: Float,
+)
+
+enum class AppScreen {
+    HUB,
+    TERMINAL,
+    SETTINGS,
+}
+
+class RexPalViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = AppPreferences(application)
+    private val sharedHttpClient = RexControlClient.defaultHttpClient()
+
+    val settings: StateFlow<AppSettings> = prefs.settings
+    val hosts: StateFlow<List<RexHost>> = prefs.hosts
+
+    val tailscaleStatus: StateFlow<TailscaleStatus> = TailscaleDetector.observeStatus(application)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = TailscaleDetector.currentStatus(application),
+        )
+
+    private val clients = ConcurrentHashMap<String, RexControlClient>()
+    private val clientJobs = ConcurrentHashMap<String, Job>()
+    private val hostSnapshotsMap = MutableStateFlow<Map<String, HostSnapshot>>(emptyMap())
+
+    val hostSnapshots: StateFlow<List<HostSnapshot>> = combine(hosts, hostSnapshotsMap) { saved, live ->
+        saved.map { host ->
+            live[host.id] ?: HostSnapshot(
+                host = host,
+                endpoint = RexAddressResolver.resolve(host.address).getOrNull(),
+                connectionState = ConnectionState.Disconnected,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _currentScreen = MutableStateFlow(AppScreen.HUB)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _activeTarget = MutableStateFlow<ActiveTerminalTarget?>(null)
+    val activeTarget: StateFlow<ActiveTerminalTarget?> = _activeTarget.asStateFlow()
+
+    private val _activeController = MutableStateFlow<TerminalController?>(null)
+    val activeController: StateFlow<TerminalController?> = _activeController.asStateFlow()
+
+    private val _uploadProgress = MutableStateFlow<UploadProgress?>(null)
+    val uploadProgress: StateFlow<UploadProgress?> = _uploadProgress.asStateFlow()
+
+    private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
+
+    private var appIsDark = true
+
+    init {
+        viewModelScope.launch {
+            hosts.collect { syncClients(it) }
+        }
+    }
+
+    fun updateAppDarkFlag(isDark: Boolean) {
+        if (appIsDark != isDark) {
+            appIsDark = isDark
+            val pal = TerminalPalettes.resolve(settings.value.paletteId, appIsDark)
+            _activeController.value?.applyPalette(pal, pushToServer = true)
+        }
+    }
+
+    private fun syncClients(savedHosts: List<RexHost>) {
+        val validIds = savedHosts.map { it.id }.toSet()
+
+        // Disconnect removed hosts
+        for (id in clients.keys.toList()) {
+            if (id !in validIds) {
+                clientJobs.remove(id)?.cancel()
+                clients.remove(id)?.disconnect()
+                hostSnapshotsMap.value = hostSnapshotsMap.value - id
+                if (_activeTarget.value?.hostId == id) {
+                    closeActiveTerminal()
+                }
+            }
+        }
+
+        // Connect new or updated hosts
+        for (host in savedHosts) {
+            val existing = clients[host.id]
+            if (existing != null && existing.host == host) continue
+            if (existing != null) {
+                clientJobs.remove(host.id)?.cancel()
+                existing.disconnect()
+            }
+            val resolved = RexAddressResolver.resolve(host.address)
+            if (resolved.isFailure) {
+                val err = resolved.exceptionOrNull()?.message ?: "Invalid address"
+                hostSnapshotsMap.value = hostSnapshotsMap.value + (
+                    host.id to HostSnapshot(
+                        host = host,
+                        endpoint = null,
+                        connectionState = ConnectionState.Error(err),
+                    )
+                )
+                continue
+            }
+            val endpoint = resolved.getOrThrow()
+            val client = RexControlClient(
+                host = host,
+                endpoint = endpoint,
+                httpClient = sharedHttpClient,
+                appVersion = BuildConfig.VERSION_NAME,
+            )
+            clients[host.id] = client
+            clientJobs[host.id] = viewModelScope.launch {
+                combine(client.connectionState, client.sessions) { conn, sessions ->
+                    HostSnapshot(host, endpoint, conn, sessions)
+                }.collect { snap ->
+                    hostSnapshotsMap.value = hostSnapshotsMap.value + (host.id to snap)
+                }
+            }
+            client.connect()
+        }
+    }
+
+    fun saveHost(existingId: String?, name: String, address: String): String? {
+        val trimmedAddr = address.trim()
+        val validation = RexAddressResolver.resolve(trimmedAddr)
+        if (validation.isFailure) {
+            return validation.exceptionOrNull()?.message ?: "Invalid host address"
+        }
+        val cleanName = name.trim().ifBlank { validation.getOrThrow().host }
+        val host = RexHost(
+            id = existingId ?: UUID.randomUUID().toString(),
+            name = cleanName,
+            address = trimmedAddr,
+        )
+        prefs.upsertHost(host)
+        return null
+    }
+
+    fun deleteHost(hostId: String) {
+        prefs.removeHost(hostId)
+    }
+
+    fun retryHost(hostId: String) {
+        clients[hostId]?.retryNow()
+    }
+
+    fun navigateToHub() {
+        _currentScreen.value = AppScreen.HUB
+    }
+
+    fun navigateToSettings() {
+        _currentScreen.value = AppScreen.SETTINGS
+    }
+
+    fun openPane(hostId: String, sessionId: String, windowId: String, blockId: String) {
+        val current = _activeTarget.value
+        val client = clients[hostId]
+        if (client == null) {
+            _snackbar.tryEmit("Host is not available")
+            return
+        }
+        if (current != null && current.hostId == hostId && current.sessionId == sessionId && current.blockId == blockId && _activeController.value != null) {
+            _activeTarget.value = current.copy(windowId = windowId)
+            _currentScreen.value = AppScreen.TERMINAL
+            return
+        }
+
+        _activeController.value?.close()
+        val palette = TerminalPalettes.resolve(settings.value.paletteId, appIsDark)
+        val controller = TerminalController(
+            control = client,
+            sessionId = sessionId,
+            blockId = blockId,
+            initialPalette = palette,
+        )
+        _activeTarget.value = ActiveTerminalTarget(hostId, sessionId, windowId, blockId)
+        _activeController.value = controller
+        _currentScreen.value = AppScreen.TERMINAL
+    }
+
+    fun closeActiveTerminal() {
+        _activeController.value?.close()
+        _activeController.value = null
+        _activeTarget.value = null
+        if (_currentScreen.value == AppScreen.TERMINAL) {
+            _currentScreen.value = AppScreen.HUB
+        }
+    }
+
+    fun switchPaneByDelta(delta: Int): Boolean {
+        val target = _activeTarget.value ?: return false
+        val window = findWindow(target.hostId, target.sessionId, target.windowId) ?: return false
+        if (window.panes.size <= 1) return false
+        val idx = window.panes.indexOfFirst { it.blockId == target.blockId }
+        if (idx < 0) return false
+        val nextIdx = (idx + delta).mod(window.panes.size)
+        val nextPane = window.panes[nextIdx]
+        openPane(target.hostId, target.sessionId, window.windowId, nextPane.blockId)
+        return true
+    }
+
+    fun createSessionAndOpen(hostId: String, label: String? = null) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching { client.createSession(label) }
+                .onSuccess { session ->
+                    val win = session.windows.firstOrNull()
+                    val pane = win?.primaryPane
+                    if (win != null && pane != null) {
+                        openPane(hostId, session.sessionId, win.windowId, pane.blockId)
+                    }
+                }
+                .onFailure { _snackbar.tryEmit("Could not create session: ${it.message}") }
+        }
+    }
+
+    fun renameSession(hostId: String, sessionId: String, newLabel: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching { client.renameSession(sessionId, newLabel) }
+                .onFailure { _snackbar.tryEmit("Rename failed: ${it.message}") }
+        }
+    }
+
+    fun destroySession(hostId: String, sessionId: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching { client.destroySession(sessionId) }
+                .onSuccess {
+                    if (_activeTarget.value?.sessionId == sessionId) {
+                        closeActiveTerminal()
+                    }
+                }
+                .onFailure { _snackbar.tryEmit("End session failed: ${it.message}") }
+        }
+    }
+
+    fun createWindowAndOpen(hostId: String, sessionId: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching {
+                val winId = client.createWindow(sessionId)
+                val session = client.refreshSessionView(sessionId)
+                val win = session.windows.firstOrNull { it.windowId == winId } ?: session.windows.lastOrNull()
+                val pane = win?.primaryPane
+                if (win != null && pane != null) {
+                    openPane(hostId, sessionId, win.windowId, pane.blockId)
+                }
+            }.onFailure { _snackbar.tryEmit("New tab failed: ${it.message}") }
+        }
+    }
+
+    fun renameWindow(hostId: String, sessionId: String, windowId: String, newLabel: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching { client.renameWindow(sessionId, windowId, newLabel) }
+                .onFailure { _snackbar.tryEmit("Rename tab failed: ${it.message}") }
+        }
+    }
+
+    fun closeWindow(hostId: String, sessionId: String, windowId: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching { client.closeWindow(sessionId, windowId) }
+                .onSuccess {
+                    if (_activeTarget.value?.windowId == windowId) {
+                        val session = findSession(hostId, sessionId)
+                        val fallbackWin = session?.windows?.firstOrNull { it.windowId != windowId }
+                        val fallbackPane = fallbackWin?.primaryPane
+                        if (fallbackWin != null && fallbackPane != null) {
+                            openPane(hostId, sessionId, fallbackWin.windowId, fallbackPane.blockId)
+                        } else {
+                            closeActiveTerminal()
+                        }
+                    }
+                }
+                .onFailure { _snackbar.tryEmit("Close tab failed: ${it.message}") }
+        }
+    }
+
+    fun splitActivePane(direction: SplitDirection) {
+        val target = _activeTarget.value ?: return
+        val client = clients[target.hostId] ?: return
+        viewModelScope.launch {
+            runCatching {
+                val newBlockId = client.splitPane(target.sessionId, target.blockId, direction)
+                if (!newBlockId.isNullOrBlank()) {
+                    openPane(target.hostId, target.sessionId, target.windowId, newBlockId)
+                }
+            }.onFailure { _snackbar.tryEmit("Split failed: ${it.message}") }
+        }
+    }
+
+    fun closePane(hostId: String, sessionId: String, windowId: String, blockId: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            runCatching { client.closePane(sessionId, blockId) }
+                .onSuccess {
+                    if (_activeTarget.value?.blockId == blockId) {
+                        val win = findWindow(hostId, sessionId, windowId)
+                        val nextPane = win?.panes?.firstOrNull { it.blockId != blockId }
+                        if (nextPane != null) {
+                            openPane(hostId, sessionId, windowId, nextPane.blockId)
+                        } else {
+                            closeActiveTerminal()
+                        }
+                    }
+                }
+                .onFailure { _snackbar.tryEmit("Close pane failed: ${it.message}") }
+        }
+    }
+
+    fun uploadFileUri(uri: Uri) {
+        val target = _activeTarget.value ?: return
+        val client = clients[target.hostId] ?: return
+        val resolver = getApplication<Application>().contentResolver
+
+        viewModelScope.launch(Dispatchers.IO) {
+            var name = "upload"
+            var size = 0L
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx)
+                }
+            }
+            if (size <= 0L) {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.length > 0L) size = afd.length
+                }
+            }
+            _uploadProgress.value = UploadProgress(name, 0f)
+            runCatching {
+                RexFileUploader.upload(
+                    control = client,
+                    sessionId = target.sessionId,
+                    blockId = target.blockId,
+                    fileName = name,
+                    sizeBytes = size,
+                    streamProvider = {
+                        resolver.openInputStream(uri) ?: error("Could not read selected file")
+                    },
+                    onProgress = { frac ->
+                        _uploadProgress.value = UploadProgress(name, frac)
+                    },
+                )
+            }.onSuccess {
+                _uploadProgress.value = null
+                _snackbar.tryEmit("Uploaded $name")
+            }.onFailure { err ->
+                _uploadProgress.value = null
+                _snackbar.tryEmit("Upload failed: ${err.message}")
+            }
+        }
+    }
+
+    fun notifyUser(message: String) {
+        _snackbar.tryEmit(message)
+    }
+
+    fun setThemeMode(mode: ThemeMode) = prefs.updateSettings { it.copy(themeMode = mode) }
+    fun setDynamicColor(enabled: Boolean) = prefs.updateSettings { it.copy(dynamicColor = enabled) }
+    fun setCursorShape(shape: CursorShape) = prefs.updateSettings { it.copy(cursorShape = shape) }
+    fun setHapticsEnabled(enabled: Boolean) = prefs.updateSettings { it.copy(hapticsEnabled = enabled) }
+    fun setKeepScreenOn(enabled: Boolean) = prefs.updateSettings { it.copy(keepScreenOn = enabled) }
+
+    fun setPalette(paletteId: String) {
+        prefs.updateSettings { it.copy(paletteId = paletteId) }
+        val resolved = TerminalPalettes.resolve(paletteId, appIsDark)
+        _activeController.value?.applyPalette(resolved, pushToServer = true)
+    }
+
+    fun setFontSize(sizeSp: Float) {
+        prefs.updateSettings { it.copy(fontSizeSp = sizeSp.coerceIn(9f, 24f)) }
+    }
+
+    fun findSession(hostId: String, sessionId: String): SessionInfo? =
+        hostSnapshots.value.firstOrNull { it.host.id == hostId }?.sessions?.firstOrNull { it.sessionId == sessionId }
+
+    fun findWindow(hostId: String, sessionId: String, windowId: String): WindowInfo? =
+        findSession(hostId, sessionId)?.windows?.firstOrNull { it.windowId == windowId }
+
+    fun findPane(hostId: String, sessionId: String, windowId: String, blockId: String): PaneInfo? =
+        findWindow(hostId, sessionId, windowId)?.panes?.firstOrNull { it.blockId == blockId }
+
+    override fun onCleared() {
+        super.onCleared()
+        _activeController.value?.close()
+        clients.values.forEach { it.disconnect() }
+        clients.clear()
+    }
+}

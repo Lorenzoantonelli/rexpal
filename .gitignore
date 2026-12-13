@@ -1,0 +1,32 @@
+# Local reference repositories (do not push)
+references/
+
+# Gradle & Android build outputs
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Native build intermediates & generated jniLibs
+native/.build/
+native/.cache/
+app/src/main/jniLibs/
+
+# Signing & secrets
+*.jks
+*.keystore
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+
+# Impeccable local runtime state
+.impeccable/config.local.json
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/build/
