@@ -761,15 +761,25 @@ fun AboutScreen(
                                 modifier = Modifier
                                     .size(64.dp)
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFF101724))
-                                    .border(1.dp, frostedBorderColor(isDark), RoundedCornerShape(18.dp)),
+                                    .border(0.75.dp, frostedBorderColor(isDark), RoundedCornerShape(18.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                Image(
+                                    painter = painterResource(id = R.mipmap.ic_launcher_background),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                                 Image(
                                     painter = painterResource(id = R.mipmap.ic_launcher_foreground),
                                     contentDescription = "RexPal app icon",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = 1.45f
+                                            scaleY = 1.45f
+                                        },
                                 )
                             }
                             Spacer(Modifier.width(16.dp))
