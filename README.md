@@ -9,10 +9,12 @@ RexPal is designed to feel unmistakably native on Android: lean architecture, ze
 - **External Tailscale VPN — zero embedded daemon.** RexPal connects to your `*.ts.net` Rex hosts directly over HTTPS/WSS using the official external [Tailscale Android app](https://play.google.com/store/apps/details?id=com.tailscale.ipn) already configured on your device (as well as direct LAN hosts on port `7297`). It detects Tailscale VPN status and provides a one-tap shortcut to open Tailscale if disconnected.
 - **Native Ghostty terminal (`libghostty-vt`).** Decodes Rex's `GHOSTSNP` binary snapshots and live VT stream natively, supporting 256-color/truecolor, scrollback, OSC-8 hyperlinks, SGR mouse tracking, and Kitty graphics.
 - **Bundled JetBrains Mono Nerd Font Mono.** Regular, Bold, Italic, and Bold Italic faces are packaged directly in the APK for immediate offline rendering of code, box-drawing characters, and Nerd Font glyphs.
-- **Gesture-first navigation & predictive back.**
+- **Gesture-first navigation, live tiled splits & predictive back.**
   - Android 14+ **predictive back** edge-swipe animation from the Terminal and Settings back to the Hub.
+  - **True tiled split view** renders a window's split panes simultaneously according to Rex's layout tree, with a crisp focus border and one-tap switching.
+  - **2-finger swipe right** to split right, **2-finger swipe down** to split down — with a live split preview divider and haptic threshold detent (avoiding Android edge-back and 3-finger screenshot gestures).
+  - **Double-tap any split pane** (or tap the header zoom pill) to **zoom** it full screen and hide the other splits; double-tap again to restore the tiled layout.
   - **Pull down** the compact workspace header pill (or tap it) for the Tabs & Split Actions sheet.
-  - **Two-finger horizontal swipe** (or swipe on the split pane bar) to move between split panes, revealing a proportional **Layout Mini-Map** from Rex's window layout tree.
   - **Pinch-to-zoom** font sizing with live grid HUD (`13sp · 92×38`), momentum scrollback fling, and long-press URL detection or drag text selection.
 - **Tactile haptics.** Subtle, configurable haptic confirmation for quick keys, modifier locks, pane swipes, font steps, scroll snap-to-live, and predictive back commits.
 - **Desktop-friendly coexistence.** Tab and pane navigation stays local to your phone without hijacking a connected desktop client, with a one-tap `Phone` / `Desk` ownership toggle (`session.own_block` / `session.disown_block`).

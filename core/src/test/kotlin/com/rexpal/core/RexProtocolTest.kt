@@ -154,4 +154,35 @@ class RexProtocolTest {
             formatDisplayPwd("/home/dev/work"),
         )
     }
+
+    @Test
+    fun parsesRexBeforeAfterLayoutRectArrays() {
+        val ep = RexAddressResolver.resolve("127.0.0.1").getOrThrow()
+        val client = RexControlClient(RexHost("h1", "Local", "127.0.0.1"), ep)
+        val layoutJson = org.json.JSONObject(
+            """
+            {
+              "split": {
+                "direction": "horizontal",
+                "ratio": 0.5,
+                "before": { "block_id": "b1", "rect": [0.0, 0.0, 0.5, 1.0] },
+                "after": {
+                  "split": {
+                    "direction": "vertical",
+                    "ratio": 0.5,
+                    "before": { "block_id": "b2", "rect": [0.5, 0.0, 0.5, 0.5] },
+                    "after": { "block_id": "b3", "rect": [0.5, 0.5, 0.5, 0.5] }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val rects = mutableMapOf<String, RectFraction>()
+        client.collectLayoutRects(layoutJson, RectFraction.Full, rects)
+        assertEquals(RectFraction(0f, 0f, 0.5f, 1f), rects["b1"])
+        assertEquals(RectFraction(0.5f, 0f, 0.5f, 0.5f), rects["b2"])
+        assertEquals(RectFraction(0.5f, 0.5f, 0.5f, 0.5f), rects["b3"])
+        client.disconnect()
+    }
 }

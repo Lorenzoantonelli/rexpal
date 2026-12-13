@@ -58,7 +58,9 @@ class MainActivity : ComponentActivity() {
             val tailscaleStatus by viewModel.tailscaleStatus.collectAsState()
             val screen by viewModel.currentScreen.collectAsState()
             val activeTarget by viewModel.activeTarget.collectAsState()
+            val paneControllers by viewModel.paneControllers.collectAsState()
             val activeController by viewModel.activeController.collectAsState()
+            val zoomedBlockId by viewModel.zoomedBlockId.collectAsState()
             val uploadProgress by viewModel.uploadProgress.collectAsState()
 
             RexPalTheme(
@@ -159,9 +161,11 @@ class MainActivity : ComponentActivity() {
                                             val win = viewModel.findWindow(target.hostId, target.sessionId, target.windowId)
                                             TerminalWorkspaceScreen(
                                                 controller = ctrl,
+                                                paneControllers = paneControllers,
                                                 session = session,
                                                 window = win,
                                                 activeBlockId = target.blockId,
+                                                zoomedBlockId = zoomedBlockId,
                                                 palette = activePalette,
                                                 fontSizeSp = settings.fontSizeSp,
                                                 cursorShape = settings.cursorShape,
@@ -172,10 +176,11 @@ class MainActivity : ComponentActivity() {
                                                 onSelectPane = { wid, bid ->
                                                     viewModel.openPane(target.hostId, target.sessionId, wid, bid)
                                                 },
-                                                onSwipePane = viewModel::switchPaneByDelta,
+                                                onFocusPane = viewModel::focusPane,
+                                                onToggleZoom = viewModel::toggleZoom,
                                                 onCreateWindow = { viewModel.createWindowAndOpen(target.hostId, target.sessionId) },
                                                 onCloseWindow = { wid -> viewModel.closeWindow(target.hostId, target.sessionId, wid) },
-                                                onSplitPane = viewModel::splitActivePane,
+                                                onSplitPane = { dir, anchor -> viewModel.splitActivePane(dir, anchor) },
                                                 onClosePane = { bid -> viewModel.closePane(target.hostId, target.sessionId, target.windowId, bid) },
                                                 onFontSizeChange = viewModel::setFontSize,
                                                 onUploadUri = viewModel::uploadFileUri,
@@ -202,9 +207,11 @@ class MainActivity : ComponentActivity() {
                                         val win = viewModel.findWindow(target.hostId, target.sessionId, target.windowId)
                                         TerminalWorkspaceScreen(
                                             controller = ctrl,
+                                            paneControllers = paneControllers,
                                             session = session,
                                             window = win,
                                             activeBlockId = target.blockId,
+                                            zoomedBlockId = zoomedBlockId,
                                             palette = activePalette,
                                             fontSizeSp = settings.fontSizeSp,
                                             cursorShape = settings.cursorShape,
@@ -215,10 +222,11 @@ class MainActivity : ComponentActivity() {
                                             onSelectPane = { wid, bid ->
                                                 viewModel.openPane(target.hostId, target.sessionId, wid, bid)
                                             },
-                                            onSwipePane = viewModel::switchPaneByDelta,
+                                            onFocusPane = viewModel::focusPane,
+                                            onToggleZoom = viewModel::toggleZoom,
                                             onCreateWindow = { viewModel.createWindowAndOpen(target.hostId, target.sessionId) },
                                             onCloseWindow = { wid -> viewModel.closeWindow(target.hostId, target.sessionId, wid) },
-                                            onSplitPane = viewModel::splitActivePane,
+                                            onSplitPane = { dir, anchor -> viewModel.splitActivePane(dir, anchor) },
                                             onClosePane = { bid -> viewModel.closePane(target.hostId, target.sessionId, target.windowId, bid) },
                                             onFontSizeChange = viewModel::setFontSize,
                                             onUploadUri = viewModel::uploadFileUri,

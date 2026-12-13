@@ -17,11 +17,13 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
+import com.rexpal.core.SplitDirection
 import com.rexpal.data.CursorShape
 import com.rexpal.haptics.RexHaptics
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 data class TextSelection(
@@ -54,13 +56,25 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private var topPaddingPx: Float = 0f
     private var sidePaddingPx: Float = 0f
 
+    private enum class TwoFingerMode {
+        NONE,
+        PINCH,
+        SPLIT_SWIPE,
+    }
+
     private var selection: TextSelection? = null
     private var isDraggingSelection = false
     private var scrollAccumY = 0f
     private var wasScrolledBack = false
+    private var twoFingerMode = TwoFingerMode.NONE
     private var twoFingerStartX = 0f
-    private var twoFingerSwipeConsumed = false
+    private var twoFingerStartY = 0f
+    private var twoFingerStartSpan = 0f
+    private var activeSplitPreview: SplitDirection? = null
     private var lastHapticFontStep = 13
+
+    var canZoom: Boolean = false
+    var isActivePane: Boolean = true
 
     private val scroller = OverScroller(context)
     private var lastFlingY = 0
@@ -72,7 +86,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onScrollWheelMouse: ((up: Boolean, col: Int, row: Int) -> Unit)? = null
     var isMouseTrackingProvider: (() -> Boolean)? = null
     var onFontSizeChanged: ((Float) -> Unit)? = null
-    var onSwipePane: ((delta: Int) -> Unit)? = null
+    var onPaneFocused: (() -> Unit)? = null
+    var onDoubleTapZoom: (() -> Unit)? = null
+    var onSplitGesturePreview: ((SplitDirection?) -> Unit)? = null
+    var onSplitGestureCommit: ((SplitDirection) -> Unit)? = null
     var onLinkLongPressed: ((url: String) -> Unit)? = null
     var onSelectionChanged: ((String?) -> Unit)? = null
     var hyperlinkLookup: ((col: Int, row: Int) -> String?)? = null
@@ -208,6 +225,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (twoFingerMode == TwoFingerMode.SPLIT_SWIPE) return false
                 val next = (fontSizeSp * detector.scaleFactor).coerceIn(9f, 24f)
                 val step = next.roundToInt()
                 if (step != lastHapticFontStep) {
@@ -229,15 +247,42 @@ class TerminalSurfaceView(context: Context) : View(context) {
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean {
                 if (!scroller.isFinished) scroller.forceFinished(true)
+                if (!isActivePane) {
+                    haptics?.tick()
+                    onPaneFocused?.invoke()
+                }
                 return true
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (selection != null) {
-                    clearSelection()
+                if (!canZoom) {
+                    if (selection != null) {
+                        clearSelection()
+                    } else {
+                        showKeyboard()
+                    }
                     return true
                 }
-                showKeyboard()
+                return false
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (canZoom) {
+                    if (selection != null) {
+                        clearSelection()
+                    } else {
+                        showKeyboard()
+                    }
+                    return true
+                }
+                return false
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (!canZoom) return false
+                clearSelection()
+                haptics?.switchPane()
+                onDoubleTapZoom?.invoke()
                 return true
             }
 
@@ -247,7 +292,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 distanceX: Float,
                 distanceY: Float,
             ): Boolean {
-                if (scaleDetector.isInProgress || isDraggingSelection) return false
+                if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || isDraggingSelection) return false
                 scrollAccumY += distanceY
                 val lines = (scrollAccumY / cellHeight).toInt()
                 if (lines != 0) {
@@ -263,7 +308,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 velocityX: Float,
                 velocityY: Float,
             ): Boolean {
-                if (scaleDetector.isInProgress || isDraggingSelection) return false
+                if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || isDraggingSelection) return false
                 if (abs(velocityY) > abs(velocityX) * 1.2f) {
                     lastFlingY = 0
                     scroller.fling(0, 0, 0, (-velocityY).roundToInt(), 0, 0, -50_000, 50_000)
@@ -274,6 +319,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
 
             override fun onLongPress(e: MotionEvent) {
+                if (twoFingerMode != TwoFingerMode.NONE) return
                 val (col, row) = pixelToCell(e.x, e.y)
                 haptics?.longPress()
                 val link = findLinkAt(col, row)
@@ -287,31 +333,94 @@ class TerminalSurfaceView(context: Context) : View(context) {
         },
     )
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        scaleDetector.onTouchEvent(event)
+    private fun dp(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 
-        // Two-finger horizontal swipe switches split panes cleanly
-        if (event.pointerCount == 2 && !scaleDetector.isInProgress) {
+    private fun setSplitPreview(dir: SplitDirection?) {
+        if (activeSplitPreview != dir) {
+            if (dir != null) haptics?.tick()
+            activeSplitPreview = dir
+            onSplitGesturePreview?.invoke(dir)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.pointerCount >= 2) {
             val midX = (event.getX(0) + event.getX(1)) / 2f
+            val midY = (event.getY(0) + event.getY(1)) / 2f
+            val span = hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
+
             when (event.actionMasked) {
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    twoFingerStartX = midX
-                    twoFingerSwipeConsumed = false
+                    if (event.pointerCount == 2) {
+                        twoFingerMode = TwoFingerMode.NONE
+                        twoFingerStartX = midX
+                        twoFingerStartY = midY
+                        twoFingerStartSpan = span
+                        setSplitPreview(null)
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!twoFingerSwipeConsumed) {
-                        val dx = midX - twoFingerStartX
-                        val threshold = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 56f, resources.displayMetrics)
-                        if (abs(dx) > threshold) {
-                            twoFingerSwipeConsumed = true
-                            haptics?.switchPane()
-                            onSwipePane?.invoke(if (dx < 0) 1 else -1)
+                    val dx = midX - twoFingerStartX
+                    val dy = midY - twoFingerStartY
+                    val moveDist = hypot(dx, dy)
+                    val spanDelta = abs(span - twoFingerStartSpan)
+
+                    if (twoFingerMode == TwoFingerMode.NONE) {
+                        if (spanDelta > dp(26f)) {
+                            twoFingerMode = TwoFingerMode.PINCH
+                        } else if (moveDist > dp(22f) && spanDelta < moveDist * 0.48f) {
+                            twoFingerMode = TwoFingerMode.SPLIT_SWIPE
                         }
+                    }
+
+                    if (twoFingerMode == TwoFingerMode.SPLIT_SWIPE) {
+                        val commitThreshold = dp(56f)
+                        val cancelThreshold = dp(36f)
+                        val nextPreview = when {
+                            dx > commitThreshold && dx > abs(dy) * 1.2f -> SplitDirection.RIGHT
+                            dy > commitThreshold && dy > abs(dx) * 1.2f -> SplitDirection.DOWN
+                            activeSplitPreview == SplitDirection.RIGHT && dx > cancelThreshold -> SplitDirection.RIGHT
+                            activeSplitPreview == SplitDirection.DOWN && dy > cancelThreshold -> SplitDirection.DOWN
+                            else -> null
+                        }
+                        setSplitPreview(nextPreview)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (twoFingerMode == TwoFingerMode.SPLIT_SWIPE) {
+                        val committed = activeSplitPreview
+                        setSplitPreview(null)
+                        twoFingerMode = TwoFingerMode.NONE
+                        if (committed != null) {
+                            haptics?.confirm()
+                            onSplitGestureCommit?.invoke(committed)
+                        }
+                        return true
                     }
                 }
             }
+            if (twoFingerMode != TwoFingerMode.SPLIT_SWIPE) {
+                scaleDetector.onTouchEvent(event)
+            }
             return true
         }
+
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (twoFingerMode != TwoFingerMode.NONE || activeSplitPreview != null) {
+                val committed = if (event.actionMasked == MotionEvent.ACTION_UP) activeSplitPreview else null
+                setSplitPreview(null)
+                twoFingerMode = TwoFingerMode.NONE
+                if (committed != null) {
+                    haptics?.confirm()
+                    onSplitGestureCommit?.invoke(committed)
+                }
+                return true
+            }
+        }
+
+        scaleDetector.onTouchEvent(event)
 
         if (isDraggingSelection) {
             when (event.actionMasked) {

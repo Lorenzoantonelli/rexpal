@@ -792,8 +792,9 @@ class RexControlClient(
                 for (li in 0 until layers.length()) {
                     val layer = layers.optJSONObject(li) ?: continue
                     val isFloating = layer.optString("kind").equals("floating", true) || li > 0
+                    val layerBounds = parseRectValue(layer.opt("bounds")) ?: RectFraction.Full
                     val rectMap = mutableMapOf<String, RectFraction>()
-                    layer.optJSONObject("layout")?.let { collectLayoutRects(it, RectFraction.Full, rectMap) }
+                    layer.optJSONObject("layout")?.let { collectLayoutRects(it, layerBounds, rectMap) }
 
                     val blocksArr = layer.optJSONArray("blocks")
                     if (blocksArr != null) {
@@ -802,12 +803,9 @@ class RexControlClient(
                             val bid = b.optString("block_id").ifBlank { b.optString("id") }
                             if (bid.isBlank()) continue
                             val cached = metadataCache[bid]
-                            val rectObj = b.optJSONObject("rect")
-                            val rect = if (rectObj != null) {
-                                parseRect(rectObj)
-                            } else {
-                                rectMap[bid] ?: RectFraction.Full
-                            }
+                            val rect = rectMap[bid]
+                                ?: parseRectValue(b.opt("rect"))
+                                ?: RectFraction.Full
                             panes.add(
                                 PaneInfo(
                                     blockId = bid,
@@ -859,33 +857,64 @@ class RexControlClient(
         )
     }
 
-    private fun parseRect(obj: JSONObject): RectFraction = RectFraction(
-        x = obj.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f),
-        y = obj.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f),
-        w = obj.optDouble("w", obj.optDouble("width", 1.0)).toFloat().coerceIn(0.05f, 1f),
-        h = obj.optDouble("h", obj.optDouble("height", 1.0)).toFloat().coerceIn(0.05f, 1f),
-    )
+    private fun parseRectValue(raw: Any?): RectFraction? = when (raw) {
+        is JSONArray -> if (raw.length() >= 4) {
+            RectFraction(
+                x = raw.optDouble(0, 0.0).toFloat().coerceIn(0f, 1f),
+                y = raw.optDouble(1, 0.0).toFloat().coerceIn(0f, 1f),
+                w = raw.optDouble(2, 1.0).toFloat().coerceIn(0.05f, 1f),
+                h = raw.optDouble(3, 1.0).toFloat().coerceIn(0.05f, 1f),
+            )
+        } else {
+            null
+        }
+        is JSONObject -> RectFraction(
+            x = raw.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f),
+            y = raw.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f),
+            w = raw.optDouble("w", raw.optDouble("width", 1.0)).toFloat().coerceIn(0.05f, 1f),
+            h = raw.optDouble("h", raw.optDouble("height", 1.0)).toFloat().coerceIn(0.05f, 1f),
+        )
+        else -> null
+    }
 
-    private fun collectLayoutRects(node: JSONObject, bounds: RectFraction, out: MutableMap<String, RectFraction>) {
-        val blockId = node.optString("block_id").ifBlank { node.optJSONObject("block")?.optString("block_id").orEmpty() }
+    internal fun collectLayoutRects(node: JSONObject, bounds: RectFraction, out: MutableMap<String, RectFraction>) {
+        val blockId = node.optString("block_id")
+            .ifBlank { node.optJSONObject("block")?.optString("block_id").orEmpty() }
+            .ifBlank { node.optJSONObject("block")?.optString("id").orEmpty() }
         if (blockId.isNotBlank()) {
-            out[blockId] = bounds
+            val localRect = parseRectValue(node.opt("rect"))
+            out[blockId] = if (localRect != null) {
+                RectFraction(
+                    x = (bounds.x + localRect.x * bounds.w).coerceIn(0f, 1f),
+                    y = (bounds.y + localRect.y * bounds.h).coerceIn(0f, 1f),
+                    w = (localRect.w * bounds.w).coerceIn(0.05f, 1f),
+                    h = (localRect.h * bounds.h).coerceIn(0.05f, 1f),
+                )
+            } else {
+                bounds
+            }
             return
         }
         val split = node.optJSONObject("split") ?: node
-        val first = split.optJSONObject("first") ?: split.optJSONObject("a")
-        val second = split.optJSONObject("second") ?: split.optJSONObject("b")
+        val first = split.optJSONObject("before") ?: split.optJSONObject("first") ?: split.optJSONObject("a")
+        val second = split.optJSONObject("after") ?: split.optJSONObject("second") ?: split.optJSONObject("b")
         if (first != null && second != null) {
-            val ratio = split.optDouble("ratio", 0.5).toFloat().coerceIn(0.1f, 0.9f)
-            val vertical = split.optString("direction").equals("vertical", true)
-            if (vertical) {
-                val h1 = bounds.h * ratio
-                collectLayoutRects(first, bounds.copy(h = h1), out)
-                collectLayoutRects(second, bounds.copy(y = bounds.y + h1, h = bounds.h - h1), out)
+            val hasExplicitRects = first.has("rect") || second.has("rect")
+            if (hasExplicitRects) {
+                collectLayoutRects(first, bounds, out)
+                collectLayoutRects(second, bounds, out)
             } else {
-                val w1 = bounds.w * ratio
-                collectLayoutRects(first, bounds.copy(w = w1), out)
-                collectLayoutRects(second, bounds.copy(x = bounds.x + w1, w = bounds.w - w1), out)
+                val ratio = split.optDouble("ratio", 0.5).toFloat().coerceIn(0.1f, 0.9f)
+                val vertical = split.optString("direction").equals("vertical", true)
+                if (vertical) {
+                    val h1 = bounds.h * ratio
+                    collectLayoutRects(first, bounds.copy(h = h1), out)
+                    collectLayoutRects(second, bounds.copy(y = bounds.y + h1, h = bounds.h - h1), out)
+                } else {
+                    val w1 = bounds.w * ratio
+                    collectLayoutRects(first, bounds.copy(w = w1), out)
+                    collectLayoutRects(second, bounds.copy(x = bounds.x + w1, w = bounds.w - w1), out)
+                }
             }
         }
     }

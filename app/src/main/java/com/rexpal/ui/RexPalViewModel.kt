@@ -91,8 +91,14 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     private val _activeTarget = MutableStateFlow<ActiveTerminalTarget?>(null)
     val activeTarget: StateFlow<ActiveTerminalTarget?> = _activeTarget.asStateFlow()
 
+    private val _paneControllers = MutableStateFlow<Map<String, TerminalController>>(emptyMap())
+    val paneControllers: StateFlow<Map<String, TerminalController>> = _paneControllers.asStateFlow()
+
     private val _activeController = MutableStateFlow<TerminalController?>(null)
     val activeController: StateFlow<TerminalController?> = _activeController.asStateFlow()
+
+    private val _zoomedBlockId = MutableStateFlow<String?>(null)
+    val zoomedBlockId: StateFlow<String?> = _zoomedBlockId.asStateFlow()
 
     private val _uploadProgress = MutableStateFlow<UploadProgress?>(null)
     val uploadProgress: StateFlow<UploadProgress?> = _uploadProgress.asStateFlow()
@@ -106,13 +112,22 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             hosts.collect { syncClients(it) }
         }
+        viewModelScope.launch {
+            combine(hostSnapshots, _activeTarget, _zoomedBlockId) { _, target, zoomed ->
+                target to zoomed
+            }.collect { (target, zoomed) ->
+                if (target != null) {
+                    syncActiveWindowControllers(target, zoomed)
+                }
+            }
+        }
     }
 
     fun updateAppDarkFlag(isDark: Boolean) {
         if (appIsDark != isDark) {
             appIsDark = isDark
             val pal = TerminalPalettes.resolve(settings.value.paletteId, appIsDark)
-            _activeController.value?.applyPalette(pal, pushToServer = true)
+            _paneControllers.value.values.forEach { it.applyPalette(pal, pushToServer = true) }
         }
     }
 
@@ -209,28 +224,104 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             _snackbar.tryEmit("Host is not available")
             return
         }
-        if (current != null && current.hostId == hostId && current.sessionId == sessionId && current.blockId == blockId && _activeController.value != null) {
-            _activeTarget.value = current.copy(windowId = windowId)
-            _currentScreen.value = AppScreen.TERMINAL
-            return
+        val switchedWindow = current == null || current.hostId != hostId || current.sessionId != sessionId || current.windowId != windowId
+        if (switchedWindow) {
+            _zoomedBlockId.value = null
+            closeAllPaneControllers()
+        } else if (_zoomedBlockId.value != null && _zoomedBlockId.value != blockId) {
+            _zoomedBlockId.value = blockId
         }
-
-        _activeController.value?.close()
-        val palette = TerminalPalettes.resolve(settings.value.paletteId, appIsDark)
-        val controller = TerminalController(
-            control = client,
-            sessionId = sessionId,
-            blockId = blockId,
-            initialPalette = palette,
-        )
-        _activeTarget.value = ActiveTerminalTarget(hostId, sessionId, windowId, blockId)
-        _activeController.value = controller
+        val nextTarget = ActiveTerminalTarget(hostId, sessionId, windowId, blockId)
+        _activeTarget.value = nextTarget
+        syncActiveWindowControllers(nextTarget, _zoomedBlockId.value)
         _currentScreen.value = AppScreen.TERMINAL
     }
 
-    fun closeActiveTerminal() {
-        _activeController.value?.close()
+    fun focusPane(blockId: String) {
+        val target = _activeTarget.value ?: return
+        if (target.blockId == blockId) return
+        val next = target.copy(blockId = blockId)
+        _activeTarget.value = next
+        _activeController.value = _paneControllers.value[blockId] ?: _activeController.value
+    }
+
+    fun toggleZoom(blockId: String? = null) {
+        val target = _activeTarget.value ?: return
+        val win = findWindow(target.hostId, target.sessionId, target.windowId) ?: return
+        val targetBlock = blockId ?: target.blockId
+        if (win.panes.size <= 1) {
+            _zoomedBlockId.value = null
+            return
+        }
+        if (_zoomedBlockId.value == targetBlock) {
+            _zoomedBlockId.value = null
+        } else {
+            if (target.blockId != targetBlock) {
+                _activeTarget.value = target.copy(blockId = targetBlock)
+                _activeController.value = _paneControllers.value[targetBlock] ?: _activeController.value
+            }
+            _zoomedBlockId.value = targetBlock
+        }
+    }
+
+    private fun syncActiveWindowControllers(target: ActiveTerminalTarget, zoomedBlockId: String?) {
+        val client = clients[target.hostId] ?: return
+        val window = findWindow(target.hostId, target.sessionId, target.windowId)
+        val tiledPanes = window?.panes?.filterNot { it.isFloating }?.take(6).orEmpty()
+
+        // Auto-unzoom if window dropped to a single pane
+        if (zoomedBlockId != null && tiledPanes.size <= 1) {
+            _zoomedBlockId.value = null
+        }
+
+        val desiredIds = buildList {
+            if (tiledPanes.isNotEmpty()) {
+                for (p in tiledPanes) add(p.blockId)
+            }
+            if (target.blockId !in this) add(target.blockId)
+        }.toSet()
+
+        val current = _paneControllers.value.toMutableMap()
+        var changed = false
+
+        // Close controllers no longer in this window
+        for (existingId in current.keys.toList()) {
+            if (existingId !in desiredIds) {
+                current.remove(existingId)?.close()
+                changed = true
+            }
+        }
+
+        // Open controllers for every pane in this window so tiled splits stream live
+        val palette = TerminalPalettes.resolve(settings.value.paletteId, appIsDark)
+        for (bid in desiredIds) {
+            if (!current.containsKey(bid)) {
+                current[bid] = TerminalController(
+                    control = client,
+                    sessionId = target.sessionId,
+                    blockId = bid,
+                    initialPalette = palette,
+                )
+                changed = true
+            }
+        }
+
+        if (changed) {
+            _paneControllers.value = current
+        }
+        _activeController.value = current[target.blockId] ?: current.values.firstOrNull()
+    }
+
+    private fun closeAllPaneControllers() {
+        val prev = _paneControllers.value
+        _paneControllers.value = emptyMap()
         _activeController.value = null
+        prev.values.forEach { it.close() }
+    }
+
+    fun closeActiveTerminal() {
+        _zoomedBlockId.value = null
+        closeAllPaneControllers()
         _activeTarget.value = null
         if (_currentScreen.value == AppScreen.TERMINAL) {
             _currentScreen.value = AppScreen.HUB
@@ -328,13 +419,16 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun splitActivePane(direction: SplitDirection) {
+    fun splitActivePane(direction: SplitDirection, anchorBlockId: String? = null) {
         val target = _activeTarget.value ?: return
         val client = clients[target.hostId] ?: return
+        val anchor = anchorBlockId ?: target.blockId
         viewModelScope.launch {
             runCatching {
-                val newBlockId = client.splitPane(target.sessionId, target.blockId, direction)
+                val newBlockId = client.splitPane(target.sessionId, anchor, direction)
                 if (!newBlockId.isNullOrBlank()) {
+                    // Unzoom so the user immediately sees the new tiled split beside/below
+                    _zoomedBlockId.value = null
                     openPane(target.hostId, target.sessionId, target.windowId, newBlockId)
                 }
             }.onFailure { _snackbar.tryEmit("Split failed: ${it.message}") }
@@ -419,7 +513,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     fun setPalette(paletteId: String) {
         prefs.updateSettings { it.copy(paletteId = paletteId) }
         val resolved = TerminalPalettes.resolve(paletteId, appIsDark)
-        _activeController.value?.applyPalette(resolved, pushToServer = true)
+        _paneControllers.value.values.forEach { it.applyPalette(resolved, pushToServer = true) }
     }
 
     fun setFontSize(sizeSp: Float) {
@@ -437,7 +531,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
-        _activeController.value?.close()
+        closeAllPaneControllers()
         clients.values.forEach { it.disconnect() }
         clients.clear()
     }
