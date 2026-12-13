@@ -565,6 +565,15 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     fun setCursorShape(shape: CursorShape) = prefs.updateSettings { it.copy(cursorShape = shape) }
     fun setHapticsEnabled(enabled: Boolean) = prefs.updateSettings { it.copy(hapticsEnabled = enabled) }
     fun setKeepScreenOn(enabled: Boolean) = prefs.updateSettings { it.copy(keepScreenOn = enabled) }
+    fun setAlwaysShowQuickKeys(enabled: Boolean) = prefs.updateSettings { it.copy(alwaysShowQuickKeys = enabled) }
+
+    fun refreshAllHosts() {
+        val currentClients = clients.values.toList()
+        if (currentClients.isEmpty()) return
+        currentClients.forEach { client ->
+            client.retryNow()
+        }
+    }
 
     fun setPalette(paletteId: String) {
         prefs.updateSettings { it.copy(paletteId = paletteId) }

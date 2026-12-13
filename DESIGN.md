@@ -50,6 +50,14 @@ Color does real operational work: neutral tonal layers establish hierarchy, a re
   - Waiting / Attention: `#B45309` (container `#FEF0C7`)
   - Error / Offline: `#C53030` (container `#FDE2E2`)
 
+### Material 3 Expressive & Frosted Mineral Chrome
+
+RexPal uses `MaterialExpressiveTheme` (`MotionScheme.expressive()`, rounded-pill & `20–28.dp` squircle shapes, and tight-tracked headline/title typography) paired with purposeful translucency and hardware backdrop blur via Haze (Android 12+ `RenderEffect`, with clean translucent fallback on API 28–30):
+
+- **Frosted scrolling headers:** Hub and Settings top app bars float over scrolling content with `20.dp` backdrop blur, a `72–78%` tinted Mineral Slate veil, and an animated `0.75.dp` hairline divider once scrolled.
+- **Frosted terminal HUD overlays:** Zoom HUD, stream status banner, text selection copy pill, and the scrollback "Live" button blur live terminal output behind `22.dp` frost + specular hairline border while keeping the terminal grid itself completely unobstructed.
+- **Modal depth:** Opening bottom sheets or confirmation dialogs softly blurs the underlying workspace (`10.dp` on API 31+) behind a translucent `28.dp`-rounded sheet.
+
 ### Bundled Terminal Color Palettes
 
 1. **Match App** — Seamlessly pairs with the active Light or Dark app surface (`#101318` dark / `#FAFBFD` light) so the terminal blends edge-to-edge with zero hard seam.

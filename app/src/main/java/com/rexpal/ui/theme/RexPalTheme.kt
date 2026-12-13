@@ -2,7 +2,11 @@ package com.rexpal.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -15,6 +19,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rexpal.data.ThemeMode
 import com.rexpal.terminal.TerminalFontLoader
 
@@ -106,9 +113,50 @@ private val RexLightColorScheme = lightColorScheme(
     onErrorContainer = Color(0xFF5C1111),
 )
 
+private val RexExpressiveShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+private val BaseTypography = Typography()
+
+private val RexExpressiveTypography = BaseTypography.copy(
+    headlineMedium = BaseTypography.headlineMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.5).sp,
+    ),
+    headlineSmall = BaseTypography.headlineSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.3).sp,
+    ),
+    titleLarge = BaseTypography.titleLarge.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.25).sp,
+    ),
+    titleMedium = BaseTypography.titleMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp,
+    ),
+    titleSmall = BaseTypography.titleSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+    ),
+    labelLarge = BaseTypography.labelLarge.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.05.sp,
+    ),
+    labelMedium = BaseTypography.labelMedium.copy(
+        fontWeight = FontWeight.Medium,
+    ),
+)
+
 val LocalRexStatusColors = staticCompositionLocalOf { DarkStatusColors }
 val LocalMonoFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
+val LocalAppIsDark = staticCompositionLocalOf { true }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun RexPalTheme(
     themeMode: ThemeMode,
@@ -136,10 +184,13 @@ fun RexPalTheme(
     CompositionLocalProvider(
         LocalRexStatusColors provides statusColors,
         LocalMonoFontFamily provides monoFamily,
+        LocalAppIsDark provides isDark,
     ) {
-        MaterialTheme(
+        MaterialExpressiveTheme(
             colorScheme = colorScheme,
-            typography = Typography(),
+            motionScheme = MotionScheme.expressive(),
+            shapes = RexExpressiveShapes,
+            typography = RexExpressiveTypography,
         ) {
             content(isDark)
         }

@@ -5,6 +5,9 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rexpal.BuildConfig
@@ -72,8 +79,18 @@ import com.rexpal.data.TailscaleStatus
 import com.rexpal.data.ThemeMode
 import com.rexpal.haptics.LocalRexHaptics
 import com.rexpal.terminal.TerminalPalettes
+import com.rexpal.ui.theme.LocalAppIsDark
 import com.rexpal.ui.theme.LocalMonoFontFamily
 import com.rexpal.ui.theme.LocalRexStatusColors
+import com.rexpal.ui.theme.frostedBorderColor
+import com.rexpal.ui.theme.frostedSheetContainerColor
+import com.rexpal.ui.theme.frostedSheetScrimColor
+import com.rexpal.ui.theme.modalBackdropBlur
+import com.rexpal.ui.theme.rememberFrostedBarStyle
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.roundToInt
@@ -127,11 +144,31 @@ private val OpenSourceDisclosures = listOf(
         licenseAsset = "licenses/NotoSansSymbols2-OFL.txt",
     ),
     DisclosureEntry(
+        name = "Haze",
+        role = "Compose backdrop blur · Apache License 2.0",
+        detail = "By Chris Banes. Powers subtle hardware-accelerated frosted chrome on Android 12+ with graceful translucent fallback.",
+        url = "https://github.com/chrisbanes/haze",
+    ),
+    DisclosureEntry(
         name = "OkHttp, Jetpack Compose & Material 3",
         role = "Networking & Android UI · Apache License 2.0",
         detail = "Square OkHttp and AndroidX Jetpack Compose libraries.",
         url = "https://square.github.io/okhttp/",
     ),
+)
+
+private data class GestureGuideRow(
+    val gesture: String,
+    val action: String,
+)
+
+private val TerminalGestures = listOf(
+    GestureGuideRow("2-finger swipe right / down", "Split the active pane side-by-side or below"),
+    GestureGuideRow("Double-tap a split pane", "Zoom pane full screen or restore all splits"),
+    GestureGuideRow("Pinch in / out", "Resize terminal font live (9–24 sp)"),
+    GestureGuideRow("Pull down top header pill", "Open tabs, split, and session actions"),
+    GestureGuideRow("Tap / double-tap / hold CTRL", "One-shot · lock · open Ctrl chord strip"),
+    GestureGuideRow("Long-press terminal text", "Open link sheet or start text selection"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -148,15 +185,29 @@ fun SettingsAboutScreen(
     onCursorShape: (CursorShape) -> Unit,
     onHaptics: (Boolean) -> Unit,
     onKeepScreenOn: (Boolean) -> Unit,
+    onAlwaysShowQuickKeys: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val haptics = LocalRexHaptics.current
     val statusColors = LocalRexStatusColors.current
     val mono = LocalMonoFontFamily.current
+    val isDark = LocalAppIsDark.current
 
     var backProgress by remember { mutableFloatStateOf(0f) }
     var backFromLeft by remember { mutableStateOf(true) }
     var viewingLicense by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val hazeState = rememberHazeState()
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
+    }
+    val barStyle = rememberFrostedBarStyle(baseColor = MaterialTheme.colorScheme.background, isDark = isDark)
+    val dividerColor by animateColorAsState(
+        targetValue = if (isScrolled) frostedBorderColor(isDark) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "settings_bar_divider",
+    )
 
     PredictiveBackHandler(enabled = true) { flow: Flow<BackEventCompat> ->
         try {
@@ -179,6 +230,7 @@ fun SettingsAboutScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
+            .modalBackdropBlur(active = viewingLicense != null)
             .graphicsLayer {
                 val p = backProgress.coerceIn(0f, 1f)
                 val scale = 1f - (p * 0.06f)
@@ -190,84 +242,105 @@ fun SettingsAboutScreen(
             },
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            haptics.tap()
-                            onBack()
-                        },
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = { Text("Settings & About") },
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hazeBlur(input = HazeInput.Sources(hazeState), style = barStyle),
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                haptics.tap()
+                                onBack()
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    title = { Text("Settings & About") },
+                )
+                HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
+            }
         },
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                .hazeSource(hazeState),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 12.dp,
+                bottom = innerPadding.calculateBottomPadding() + 32.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             // 1. Appearance
             item {
-                SettingsGroup(title = "Appearance") {
-                    Text(
-                        text = "Theme",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        ThemeMode.entries.forEachIndexed { index, mode ->
-                            SegmentedButton(
-                                selected = settings.themeMode == mode,
-                                onClick = {
+                SettingsGroup(title = "Appearance", horizontalPadding = 0.dp) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        Text(
+                            text = "Theme",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            ThemeMode.entries.forEachIndexed { index, mode ->
+                                SegmentedButton(
+                                    selected = settings.themeMode == mode,
+                                    onClick = {
+                                        haptics.tick()
+                                        onThemeMode(mode)
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size),
+                                    label = { Text(mode.label) },
+                                )
+                            }
+                        }
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Spacer(Modifier.height(14.dp))
+                            SwitchRow(
+                                title = "Material You dynamic color",
+                                subtitle = "Derive interface tones from your wallpaper",
+                                checked = settings.dynamicColor,
+                                onCheckedChange = {
                                     haptics.tick()
-                                    onThemeMode(mode)
+                                    onDynamicColor(it)
                                 },
-                                shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size),
-                                label = { Text(mode.label) },
                             )
                         }
-                    }
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Spacer(Modifier.height(14.dp))
-                        SwitchRow(
-                            title = "Material You dynamic color",
-                            subtitle = "Derive interface tones from your wallpaper",
-                            checked = settings.dynamicColor,
-                            onCheckedChange = {
-                                haptics.tick()
-                                onDynamicColor(it)
-                            },
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = "Terminal palette",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = "Terminal palette",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Spacer(Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Full-bleed LazyRow inside card so trailing palettes never clip mid-letter
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         items(TerminalPalettes.choices(appIsDark), key = { it.id }) { choice ->
                             val selected = settings.paletteId == choice.id
                             val p = choice.preview
+                            val cardShape = RoundedCornerShape(16.dp)
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = cardShape,
                                 color = Color(p.background),
                                 modifier = Modifier
-                                    .width(136.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .width(142.dp)
+                                    .clip(cardShape)
                                     .border(
                                         width = if (selected) 2.dp else 1.dp,
                                         color = if (selected) {
@@ -275,7 +348,7 @@ fun SettingsAboutScreen(
                                         } else {
                                             MaterialTheme.colorScheme.outlineVariant
                                         },
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = cardShape,
                                     )
                                     .clickable {
                                         haptics.tick()
@@ -283,14 +356,27 @@ fun SettingsAboutScreen(
                                     },
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = choice.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color(p.foreground),
-                                        maxLines = 1,
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = choice.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = Color(p.foreground),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (selected) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                         for (ansiIdx in listOf(1, 2, 3, 4, 5, 6)) {
                                             Box(
                                                 modifier = Modifier
@@ -337,26 +423,33 @@ fun SettingsAboutScreen(
                         steps = 14,
                     )
 
-                    // Live JetBrains Mono Nerd Font preview with real Nerd icons
+                    // Live JetBrains Mono Nerd Font preview with crisp hairline border for light/dark parity
+                    val previewShape = RoundedCornerShape(14.dp)
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = previewShape,
                         color = Color(activePalette.background),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, previewShape),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
                             Text(
                                 text = "\uF07B ~/rexpal  \uE725 main  \uF120 rex",
                                 fontFamily = mono,
                                 fontSize = settings.fontSizeSp.sp,
                                 color = Color(activePalette.ansi16[4]),
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(3.dp))
                             Text(
-                                text = "$ rex status --tailscale  # 0123456789",
+                                text = "$ rex status --tailscale",
                                 fontFamily = mono,
                                 fontSize = settings.fontSizeSp.sp,
                                 color = Color(activePalette.foreground),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -402,10 +495,48 @@ fun SettingsAboutScreen(
                             onKeepScreenOn(it)
                         },
                     )
+                    Spacer(Modifier.height(8.dp))
+                    SwitchRow(
+                        title = "Always show quick-key bar",
+                        subtitle = "Keep ESC, ^C, CTRL, and arrows visible even with a hardware keyboard",
+                        checked = settings.alwaysShowQuickKeys,
+                        onCheckedChange = {
+                            haptics.tick()
+                            onAlwaysShowQuickKeys(it)
+                        },
+                    )
                 }
             }
 
-            // 3. External Tailscale integration
+            // 3. Gestures & Shortcuts guide
+            item {
+                SettingsGroup(title = "Gestures & Shortcuts") {
+                    TerminalGestures.forEachIndexed { idx, row ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                thickness = 0.5.dp,
+                            )
+                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = row.gesture,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = row.action,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. External Tailscale integration
             item {
                 SettingsGroup(title = "Tailscale") {
                     Row(
@@ -448,13 +579,12 @@ fun SettingsAboutScreen(
                 }
             }
 
-            // 4. About & Open-Source Disclosures
+            // 5. About & Open-Source Disclosures
             item {
                 SettingsGroup(title = "About RexPal") {
                     Text(
                         text = "RexPal ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -532,13 +662,17 @@ fun SettingsAboutScreen(
                     }
                 }
             }
-
-            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 
     viewingLicense?.let { (title, body) ->
-        ModalBottomSheet(onDismissRequest = { viewingLicense = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { viewingLicense = null },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = frostedSheetContainerColor(isDark),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            scrimColor = frostedSheetScrimColor(isDark),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -567,24 +701,28 @@ fun SettingsAboutScreen(
 @Composable
 private fun SettingsGroup(
     title: String,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
+    val isDark = LocalAppIsDark.current
+    val shape = RoundedCornerShape(22.dp)
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
         )
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = shape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.75.dp, frostedBorderColor(isDark), shape),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = horizontalPadding, vertical = 16.dp),
             ) {
                 content()
             }
@@ -602,8 +740,9 @@ private fun SwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {

@@ -61,6 +61,7 @@ RexPal is an independent, original open-source codebase and UI design, released 
 - **[Ghostty / `libghostty-vt`](https://github.com/ghostty-org/ghostty)** by Mitchell Hashimoto and contributors (MIT License) — terminal emulation and `GHOSTSNP` snapshot decoding, compiled from upstream `vt-1.0.2`.
 - **[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)** & **[Nerd Fonts](https://github.com/ryanoasis/nerd-fonts)** (SIL Open Font License 1.1 / MIT License) — bundled monospace typeface (`JetBrainsMonoNerdFontMono` v3.4.0).
 - **[Noto Sans Symbols 2](https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2)** (SIL Open Font License 1.1) — bundled Unicode symbol fallback for technical/TUI glyphs.
+- **[Haze](https://github.com/chrisbanes/haze)** by Chris Banes (Apache License 2.0) — hardware-accelerated Compose backdrop blur on Android 12+ with translucent fallback.
 - **[OkHttp](https://square.github.io/okhttp/)**, **Jetpack Compose**, and **Material 3** (Apache License 2.0).
 
 ## License

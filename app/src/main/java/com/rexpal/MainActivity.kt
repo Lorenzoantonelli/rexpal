@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
                                     onCursorShape = viewModel::setCursorShape,
                                     onHaptics = viewModel::setHapticsEnabled,
                                     onKeepScreenOn = viewModel::setKeepScreenOn,
+                                    onAlwaysShowQuickKeys = viewModel::setAlwaysShowQuickKeys,
                                 )
                             } else if (isExpanded) {
                                 // Adaptive landscape/tablet dual-pane workspace with collapsible sidebar
@@ -161,6 +162,7 @@ class MainActivity : ComponentActivity() {
                                                     onSaveHost = viewModel::saveHost,
                                                     onDeleteHost = viewModel::deleteHost,
                                                     onRetryHost = viewModel::retryHost,
+                                                    onRefreshAll = viewModel::refreshAllHosts,
                                                     onCreateSession = viewModel::createSessionAndOpen,
                                                     onRenameSession = viewModel::renameSession,
                                                     onDestroySession = viewModel::destroySession,
@@ -194,6 +196,7 @@ class MainActivity : ComponentActivity() {
                                                 uploadProgress = uploadProgress,
                                                 showBackButton = false,
                                                 enablePredictiveBack = false,
+                                                alwaysShowQuickKeys = settings.alwaysShowQuickKeys,
                                                 isSidebarExpanded = showSidebar,
                                                 onToggleSidebar = { sidebarExpanded = !sidebarExpanded },
                                                 onBack = { viewModel.navigateToHub() },
@@ -242,6 +245,7 @@ class MainActivity : ComponentActivity() {
                                             uploadProgress = uploadProgress,
                                             showBackButton = true,
                                             enablePredictiveBack = true,
+                                            alwaysShowQuickKeys = settings.alwaysShowQuickKeys,
                                             onBack = { viewModel.navigateToHub() },
                                             onSelectPane = { wid, bid ->
                                                 viewModel.openPane(target.hostId, target.sessionId, wid, bid)
@@ -272,6 +276,7 @@ class MainActivity : ComponentActivity() {
                                                 onSaveHost = viewModel::saveHost,
                                                 onDeleteHost = viewModel::deleteHost,
                                                 onRetryHost = viewModel::retryHost,
+                                                onRefreshAll = viewModel::refreshAllHosts,
                                                 onCreateSession = viewModel::createSessionAndOpen,
                                                 onRenameSession = viewModel::renameSession,
                                                 onDestroySession = viewModel::destroySession,

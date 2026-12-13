@@ -1,7 +1,15 @@
 package com.rexpal.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,23 +21,27 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
@@ -37,18 +49,20 @@ import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -56,17 +70,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,8 +102,20 @@ import com.rexpal.core.WindowInfo
 import com.rexpal.data.TailscaleDetector
 import com.rexpal.data.TailscaleStatus
 import com.rexpal.haptics.LocalRexHaptics
+import com.rexpal.ui.theme.LocalAppIsDark
 import com.rexpal.ui.theme.LocalMonoFontFamily
 import com.rexpal.ui.theme.LocalRexStatusColors
+import com.rexpal.ui.theme.frostedBorderColor
+import com.rexpal.ui.theme.frostedSheetContainerColor
+import com.rexpal.ui.theme.frostedSheetScrimColor
+import com.rexpal.ui.theme.modalBackdropBlur
+import com.rexpal.ui.theme.rememberFrostedBarStyle
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class HubFilter(val label: String) {
     ALL("All"),
@@ -100,6 +134,7 @@ fun HubScreen(
     onSaveHost: (existingId: String?, name: String, address: String) -> String?,
     onDeleteHost: (hostId: String) -> Unit,
     onRetryHost: (hostId: String) -> Unit,
+    onRefreshAll: () -> Unit,
     onCreateSession: (hostId: String, label: String?) -> Unit,
     onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit,
     onDestroySession: (hostId: String, sessionId: String) -> Unit,
@@ -110,68 +145,129 @@ fun HubScreen(
     val haptics = LocalRexHaptics.current
     val statusColors = LocalRexStatusColors.current
     val mono = LocalMonoFontFamily.current
+    val isDark = LocalAppIsDark.current
+    val scope = rememberCoroutineScope()
 
     var filter by rememberSaveable { mutableStateOf(HubFilter.ALL) }
     var editingHost by remember { mutableStateOf<RexHost?>(null) }
     var showHostSheet by remember { mutableStateOf(false) }
     var renameSessionState by remember { mutableStateOf<Pair<String, SessionInfo>?>(null) }
+    var confirmDeleteHost by remember { mutableStateOf<RexHost?>(null) }
+    var confirmEndSession by remember { mutableStateOf<Pair<String, SessionInfo>?>(null) }
+    var isRefreshing by remember { mutableStateOf(false) }
 
-    val hasTailscaleHosts = remember(snapshots) {
-        snapshots.any { it.endpoint?.isTailscale == true }
+    val hazeState = rememberHazeState()
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
     }
 
+    val firstConnected = remember(snapshots) {
+        snapshots.firstOrNull { it.connectionState is ConnectionState.Connected }
+    }
+    val fabIsAddHost = isCompact && snapshots.isNotEmpty() && firstConnected == null
+
+    // Only warn about external Tailscale when a Tailscale host is actually failing to connect.
+    val showTailscaleBanner = remember(snapshots, tailscaleStatus.vpnActive) {
+        !tailscaleStatus.vpnActive && snapshots.any {
+            it.endpoint?.isTailscale == true && it.connectionState !is ConnectionState.Connected
+        }
+    }
+
+    val hasOpenModal = showHostSheet || renameSessionState != null || confirmDeleteHost != null || confirmEndSession != null
+    val barStyle = rememberFrostedBarStyle(baseColor = MaterialTheme.colorScheme.background, isDark = isDark)
+    val dividerColor by animateColorAsState(
+        targetValue = if (isScrolled) frostedBorderColor(isDark) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "hub_bar_divider",
+    )
+
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .modalBackdropBlur(active = hasOpenModal),
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "RexPal",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        TailscalePill(
-                            status = tailscaleStatus,
-                            onClick = {
-                                haptics.tap()
-                                TailscaleDetector.openTailscaleApp(context)
-                            },
-                        )
-                    }
-                },
-                actions = {
-                    if (snapshots.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hazeBlur(input = HazeInput.Sources(hazeState), style = barStyle),
+            ) {
+                TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
+                    ),
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "RexPal",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            TailscalePill(
+                                status = tailscaleStatus,
+                                onClick = {
+                                    haptics.tap()
+                                    TailscaleDetector.openTailscaleApp(context)
+                                },
+                            )
+                        }
+                    },
+                    actions = {
+                        if (snapshots.isNotEmpty() && !fabIsAddHost) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .border(0.75.dp, frostedBorderColor(isDark), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptics.tap()
+                                        editingHost = null
+                                        showHostSheet = true
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Host",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 haptics.tap()
-                                editingHost = null
-                                showHostSheet = true
+                                onOpenSettings()
                             },
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add host")
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings and About")
                         }
-                    }
-                    IconButton(
-                        onClick = {
-                            haptics.tap()
-                            onOpenSettings()
-                        },
-                    ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings and About")
-                    }
-                },
-            )
+                    },
+                )
+                HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
+            }
         },
         floatingActionButton = {
             if (isCompact && snapshots.isNotEmpty()) {
-                val firstConnected = snapshots.firstOrNull { it.connectionState is ConnectionState.Connected }
                 ExtendedFloatingActionButton(
                     onClick = {
                         haptics.tap()
@@ -182,9 +278,12 @@ fun HubScreen(
                             showHostSheet = true
                         }
                     },
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     icon = {
                         Icon(
-                            imageVector = if (firstConnected != null) Icons.Rounded.Terminal else Icons.Rounded.Add,
+                            imageVector = if (firstConnected != null) Icons.Rounded.Terminal else Icons.Rounded.Dns,
                             contentDescription = null,
                         )
                     },
@@ -195,63 +294,15 @@ fun HubScreen(
             }
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .hazeSource(hazeState),
         ) {
-            AnimatedVisibility(visible = hasTailscaleHosts && !tailscaleStatus.vpnActive) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = statusColors.waitingContainer,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VpnLock,
-                            contentDescription = null,
-                            tint = statusColors.waiting,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (tailscaleStatus.appInstalled) {
-                                    "Tailscale VPN is disconnected"
-                                } else {
-                                    "Tailscale app not detected"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "RexPal connects through the external Tailscale app.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                haptics.tap()
-                                TailscaleDetector.openTailscaleApp(context)
-                            },
-                        ) {
-                            Text(if (tailscaleStatus.appInstalled) "Open" else "Install")
-                        }
-                    }
-                }
-            }
-
             if (snapshots.isEmpty()) {
                 EmptyHubOnboarding(
                     tailscaleStatus = tailscaleStatus,
+                    topPadding = innerPadding.calculateTopPadding(),
                     onOpenTailscale = {
                         haptics.tap()
                         TailscaleDetector.openTailscaleApp(context)
@@ -263,72 +314,107 @@ fun HubScreen(
                     },
                 )
             } else {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(HubFilter.entries) { candidate ->
-                        FilterChip(
-                            selected = filter == candidate,
-                            onClick = {
-                                haptics.tick()
-                                filter = candidate
-                            },
-                            label = { Text(candidate.label) },
-                        )
-                    }
-                }
-
-                LazyColumn(
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        haptics.tick()
+                        isRefreshing = true
+                        onRefreshAll()
+                        scope.launch {
+                            delay(650)
+                            isRefreshing = false
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 8.dp,
-                        bottom = if (isCompact) 96.dp else 24.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    items(snapshots, key = { it.host.id }) { snapshot ->
-                        HostSection(
-                            snapshot = snapshot,
-                            filter = filter,
-                            activeTarget = activeTarget,
-                            mono = mono,
-                            onOpenPane = { sessionId, windowId, blockId ->
-                                haptics.tap()
-                                onOpenPane(snapshot.host.id, sessionId, windowId, blockId)
-                            },
-                            onEditHost = {
-                                haptics.tap()
-                                editingHost = snapshot.host
-                                showHostSheet = true
-                            },
-                            onDeleteHost = {
-                                haptics.confirm()
-                                onDeleteHost(snapshot.host.id)
-                            },
-                            onRetry = {
-                                haptics.tap()
-                                onRetryHost(snapshot.host.id)
-                            },
-                            onNewSession = {
-                                haptics.tap()
-                                onCreateSession(snapshot.host.id, null)
-                            },
-                            onRenameSession = { session ->
-                                haptics.tap()
-                                renameSessionState = snapshot.host.id to session
-                            },
-                            onDestroySession = { session ->
-                                haptics.confirm()
-                                onDestroySession(snapshot.host.id, session.sessionId)
-                            },
-                            onNewWindow = { session ->
-                                haptics.tap()
-                                onCreateWindow(snapshot.host.id, session.sessionId)
-                            },
-                        )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = innerPadding.calculateTopPadding() + 8.dp,
+                            bottom = if (isCompact) 104.dp else 28.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        if (showTailscaleBanner) {
+                            item(key = "tailscale_banner") {
+                                TailscaleWarningCard(
+                                    tailscaleStatus = tailscaleStatus,
+                                    onAction = {
+                                        haptics.tap()
+                                        TailscaleDetector.openTailscaleApp(context)
+                                    },
+                                )
+                            }
+                        }
+
+                        item(key = "filter_chips") {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(HubFilter.entries) { candidate ->
+                                    val selected = filter == candidate
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            haptics.tick()
+                                            filter = candidate
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ),
+                                        label = { Text(candidate.label) },
+                                    )
+                                }
+                            }
+                        }
+
+                        items(snapshots, key = { it.host.id }) { snapshot ->
+                            HostSection(
+                                snapshot = snapshot,
+                                filter = filter,
+                                activeTarget = activeTarget,
+                                mono = mono,
+                                isDark = isDark,
+                                onOpenPane = { sessionId, windowId, blockId ->
+                                    haptics.tap()
+                                    onOpenPane(snapshot.host.id, sessionId, windowId, blockId)
+                                },
+                                onEditHost = {
+                                    haptics.tap()
+                                    editingHost = snapshot.host
+                                    showHostSheet = true
+                                },
+                                onRequestDeleteHost = {
+                                    haptics.tap()
+                                    confirmDeleteHost = snapshot.host
+                                },
+                                onRetry = {
+                                    haptics.tap()
+                                    onRetryHost(snapshot.host.id)
+                                },
+                                onNewSession = {
+                                    haptics.tap()
+                                    onCreateSession(snapshot.host.id, null)
+                                },
+                                onRenameSession = { session ->
+                                    haptics.tap()
+                                    renameSessionState = snapshot.host.id to session
+                                },
+                                onRequestDestroySession = { session ->
+                                    haptics.tap()
+                                    confirmEndSession = snapshot.host.id to session
+                                },
+                                onNewWindow = { session ->
+                                    haptics.tap()
+                                    onCreateWindow(snapshot.host.id, session.sessionId)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -356,6 +442,7 @@ fun HubScreen(
         var draft by remember(session.sessionId) { mutableStateOf(session.label.orEmpty()) }
         AlertDialog(
             onDismissRequest = { renameSessionState = null },
+            shape = RoundedCornerShape(24.dp),
             title = { Text("Rename session") },
             text = {
                 OutlinedTextField(
@@ -363,6 +450,7 @@ fun HubScreen(
                     onValueChange = { draft = it },
                     label = { Text("Session name") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -384,6 +472,138 @@ fun HubScreen(
             },
         )
     }
+
+    confirmDeleteHost?.let { host ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteHost = null },
+            shape = RoundedCornerShape(24.dp),
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Remove ${host.name}?") },
+            text = {
+                Text(
+                    text = "This removes ${host.address} from RexPal on this device. Your Rex server and running sessions stay untouched.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onDeleteHost(host.id)
+                        confirmDeleteHost = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteHost = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    confirmEndSession?.let { (hostId, session) ->
+        AlertDialog(
+            onDismissRequest = { confirmEndSession = null },
+            shape = RoundedCornerShape(24.dp),
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("End \"${session.displayTitle}\"?") },
+            text = {
+                val tabWord = if (session.windows.size == 1) "tab" else "tabs"
+                Text(
+                    text = "This closes ${session.windows.size} $tabWord and stops any running shells or agents inside this session.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onDestroySession(hostId, session.sessionId)
+                        confirmEndSession = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("End session")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEndSession = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TailscaleWarningCard(
+    tailscaleStatus: TailscaleStatus,
+    onAction: () -> Unit,
+) {
+    val statusColors = LocalRexStatusColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.75.dp, statusColors.waiting.copy(alpha = 0.28f), RoundedCornerShape(18.dp)),
+        shape = RoundedCornerShape(18.dp),
+        color = statusColors.waitingContainer.copy(alpha = 0.9f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VpnLock,
+                contentDescription = null,
+                tint = statusColors.waiting,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (tailscaleStatus.appInstalled) {
+                        "Tailscale VPN is disconnected"
+                    } else {
+                        "Tailscale app not detected"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "RexPal connects through the external Tailscale app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onAction) {
+                Text(if (tailscaleStatus.appInstalled) "Open" else "Install")
+            }
+        }
+    }
 }
 
 @Composable
@@ -392,38 +612,51 @@ private fun TailscalePill(
     onClick: () -> Unit,
 ) {
     val statusColors = LocalRexStatusColors.current
-    val bg = if (status.vpnActive) statusColors.liveContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+    val isDark = LocalAppIsDark.current
+    val bg = if (status.vpnActive) {
+        statusColors.liveContainer.copy(alpha = 0.9f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+    }
     val fg = if (status.vpnActive) statusColors.live else MaterialTheme.colorScheme.onSurfaceVariant
+    val label = when {
+        status.vpnActive -> "Tailscale"
+        status.appInstalled -> "VPN off"
+        else -> "Get Tailscale"
+    }
 
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = bg,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Tailscale status: $label" },
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = bg,
+            modifier = Modifier.border(0.75.dp, if (status.vpnActive) fg.copy(alpha = 0.25f) else frostedBorderColor(isDark), RoundedCornerShape(999.dp)),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(fg),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = when {
-                    status.vpnActive -> "Tailscale"
-                    status.appInstalled -> "VPN off"
-                    else -> "Get Tailscale"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = fg,
-                maxLines = 1,
-                softWrap = false,
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(fg),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fg,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -431,29 +664,54 @@ private fun TailscalePill(
 @Composable
 private fun EmptyHubOnboarding(
     tailscaleStatus: TailscaleStatus,
+    topPadding: androidx.compose.ui.unit.Dp,
     onOpenTailscale: () -> Unit,
     onAddHost: () -> Unit,
 ) {
     val mono = LocalMonoFontFamily.current
-    Column(
+    val isDark = LocalAppIsDark.current
+    val statusColors = LocalRexStatusColors.current
+    val primary = MaterialTheme.colorScheme.primary
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        primary.copy(alpha = if (isDark) 0.10f else 0.08f),
+                        Color.Transparent,
+                    ),
+                ),
+            )
+            .padding(top = topPadding)
             .padding(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.Center,
+        contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (isDark) 0.88f else 0.94f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.75.dp, frostedBorderColor(isDark), RoundedCornerShape(28.dp)),
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp),
-                )
-                Spacer(Modifier.height(14.dp))
+            Column(modifier = Modifier.padding(24.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(0.75.dp, primary.copy(alpha = 0.25f), RoundedCornerShape(18.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
                 Text(
                     text = "Connect to your Rex server",
                     style = MaterialTheme.typography.headlineSmall,
@@ -461,39 +719,43 @@ private fun EmptyHubOnboarding(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "RexPal streams live sessions directly from your own Mac or Linux host using your phone's external Tailscale VPN or trusted LAN.",
+                    text = "Stream live Ghostty terminals and coding agents from your Mac or Linux host over your external Tailscale VPN or LAN.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(20.dp))
 
-                OnboardingStep(
-                    step = "1",
-                    title = "Enable Tailscale VPN",
+                OnboardingItem(
+                    icon = if (tailscaleStatus.vpnActive) Icons.Rounded.CheckCircle else Icons.Rounded.VpnLock,
+                    iconTint = if (tailscaleStatus.vpnActive) statusColors.live else MaterialTheme.colorScheme.primary,
+                    iconBg = if (tailscaleStatus.vpnActive) statusColors.liveContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    title = "External Tailscale VPN",
                     detail = if (tailscaleStatus.vpnActive) {
-                        "Active on this device"
+                        "Connected and ready on this device"
                     } else {
-                        "Open the Tailscale Android app and connect to your tailnet"
+                        "Connect in the official Tailscale app, or use a local LAN address"
                     },
-                    done = tailscaleStatus.vpnActive,
                 )
-                Spacer(Modifier.height(12.dp))
-                OnboardingStep(
-                    step = "2",
-                    title = "Add your host MagicDNS name",
-                    detail = "e.g. macbook.tail1234.ts.net or 192.168.1.10:7297",
-                    done = false,
+                Spacer(Modifier.height(14.dp))
+                OnboardingItem(
+                    icon = Icons.Rounded.Dns,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    title = "MagicDNS or LAN host",
+                    detail = "macbook.tail1234.ts.net · 192.168.1.10:7297",
                     monoDetail = true,
                     mono = mono,
                 )
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(24.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Button(
                         onClick = onAddHost,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(vertical = 14.dp, horizontal = 18.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -501,7 +763,11 @@ private fun EmptyHubOnboarding(
                         Text("Add host")
                     }
                     if (!tailscaleStatus.vpnActive) {
-                        OutlinedButton(onClick = onOpenTailscale) {
+                        FilledTonalButton(
+                            onClick = onOpenTailscale,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(vertical = 14.dp, horizontal = 16.dp),
+                        ) {
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Tailscale")
@@ -514,37 +780,29 @@ private fun EmptyHubOnboarding(
 }
 
 @Composable
-private fun OnboardingStep(
-    step: String,
+private fun OnboardingItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    iconBg: Color,
     title: String,
     detail: String,
-    done: Boolean,
     monoDetail: Boolean = false,
     mono: androidx.compose.ui.text.font.FontFamily = LocalMonoFontFamily.current,
 ) {
-    val statusColors = LocalRexStatusColors.current
     Row(verticalAlignment = Alignment.Top) {
         Box(
             modifier = Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(if (done) statusColors.liveContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
+                .size(34.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {
-            if (done) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    tint = statusColors.live,
-                    modifier = Modifier.size(16.dp),
-                )
-            } else {
-                Text(
-                    text = step,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp),
+            )
         }
         Spacer(Modifier.width(12.dp))
         Column {
@@ -553,6 +811,7 @@ private fun OnboardingStep(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = detail,
                 style = if (monoDetail) {
@@ -572,22 +831,25 @@ private fun HostSection(
     filter: HubFilter,
     activeTarget: ActiveTerminalTarget?,
     mono: androidx.compose.ui.text.font.FontFamily,
+    isDark: Boolean,
     onOpenPane: (sessionId: String, windowId: String, blockId: String) -> Unit,
     onEditHost: () -> Unit,
-    onDeleteHost: () -> Unit,
+    onRequestDeleteHost: () -> Unit,
     onRetry: () -> Unit,
     onNewSession: () -> Unit,
     onRenameSession: (SessionInfo) -> Unit,
-    onDestroySession: (SessionInfo) -> Unit,
+    onRequestDestroySession: (SessionInfo) -> Unit,
     onNewWindow: (SessionInfo) -> Unit,
 ) {
     val statusColors = LocalRexStatusColors.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val connDotColor = when (snapshot.connectionState) {
-        is ConnectionState.Connected -> statusColors.live
-        is ConnectionState.Connecting, is ConnectionState.Reconnecting -> statusColors.waiting
-        is ConnectionState.Error, ConnectionState.Disconnected -> statusColors.offline
+    val (connDotColor, connStateLabel) = when (snapshot.connectionState) {
+        is ConnectionState.Connected -> statusColors.live to "Connected"
+        is ConnectionState.Connecting -> statusColors.waiting to "Connecting"
+        is ConnectionState.Reconnecting -> statusColors.waiting to "Reconnecting"
+        is ConnectionState.Error -> statusColors.offline to "Connection error"
+        ConnectionState.Disconnected -> statusColors.offline to "Disconnected"
     }
 
     val filteredSessions = remember(snapshot.sessions, filter) {
@@ -609,21 +871,21 @@ private fun HostSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(start = 6.dp, end = 0.dp, top = 2.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
                     .size(9.dp)
                     .clip(CircleShape)
-                    .background(connDotColor),
+                    .background(connDotColor)
+                    .semantics { contentDescription = "${snapshot.host.name}: $connStateLabel" },
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = snapshot.host.name,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -636,11 +898,7 @@ private fun HostSection(
                 )
             }
 
-            if (snapshot.connectionState is ConnectionState.Connected) {
-                IconButton(onClick = onNewSession) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New session on ${snapshot.host.name}")
-                }
-            } else {
+            if (snapshot.connectionState !is ConnectionState.Connected) {
                 IconButton(onClick = onRetry) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Reconnect ${snapshot.host.name}")
                 }
@@ -648,9 +906,23 @@ private fun HostSection(
 
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Host options")
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Options for ${snapshot.host.name}")
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    if (snapshot.connectionState is ConnectionState.Connected) {
+                        DropdownMenuItem(
+                            text = { Text("New session") },
+                            leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onNewSession()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Edit host") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
@@ -668,41 +940,48 @@ private fun HostSection(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Remove host") },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                        text = { Text("Remove host", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
                         onClick = {
                             menuExpanded = false
-                            onDeleteHost()
+                            onRequestDeleteHost()
                         },
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-
-        // Grouped surface container for sessions & windows (flat tonal list — never nested cards!)
+        // Grouped tonal container for sessions & windows with crisp hairline border
+        val groupShape = RoundedCornerShape(22.dp)
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = groupShape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.75.dp, frostedBorderColor(isDark), groupShape),
         ) {
             when (val conn = snapshot.connectionState) {
                 is ConnectionState.Error -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Warning,
-                            contentDescription = null,
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = "Connection error",
                             tint = statusColors.offline,
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = conn.message,
+                            text = humanizeConnectionError(conn.message),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -711,30 +990,50 @@ private fun HostSection(
                     }
                 }
                 ConnectionState.Connecting, is ConnectionState.Reconnecting -> {
-                    val label = if (conn is ConnectionState.Reconnecting) {
-                        conn.reason ?: "Reconnecting (attempt ${conn.attempt})…"
+                    val primaryLine = if (conn is ConnectionState.Reconnecting && !conn.reason.isNullOrBlank()) {
+                        humanizeConnectionError(conn.reason!!)
                     } else {
                         "Connecting to Rex…"
+                    }
+                    val subLine = if (conn is ConnectionState.Reconnecting) {
+                        "Retrying automatically (attempt ${conn.attempt})"
+                    } else {
+                        null
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = statusColors.waiting,
                         )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = primaryLine,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (subLine != null) {
+                                Text(
+                                    text = subLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        TextButton(onClick = onRetry) { Text("Retry") }
                     }
                 }
                 ConnectionState.Disconnected -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -751,11 +1050,11 @@ private fun HostSection(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (filter == HubFilter.ALL) "No sessions yet" else "No matching tabs",
+                                text = if (filter == HubFilter.ALL) "No sessions yet" else "No tabs match \"${filter.label}\"",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -771,7 +1070,8 @@ private fun HostSection(
                             filteredSessions.forEachIndexed { sIdx, session ->
                                 if (sIdx > 0) {
                                     HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                                         thickness = 0.5.dp,
                                     )
                                 }
@@ -788,7 +1088,7 @@ private fun HostSection(
                                     },
                                     onNewWindow = { onNewWindow(session) },
                                     onRenameSession = { onRenameSession(session) },
-                                    onDestroySession = { onDestroySession(session) },
+                                    onRequestDestroySession = { onRequestDestroySession(session) },
                                 )
                             }
                         }
@@ -808,15 +1108,19 @@ private fun SessionBlock(
     onOpenWindow: (WindowInfo) -> Unit,
     onNewWindow: () -> Unit,
     onRenameSession: () -> Unit,
-    onDestroySession: () -> Unit,
+    onRequestDestroySession: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -827,30 +1131,36 @@ private fun SessionBlock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            IconButton(
+            // Explicit labeled "+ Tab" action with >=48dp touch height
+            TextButton(
                 onClick = onNewWindow,
-                modifier = Modifier.size(36.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "New tab in ${session.displayTitle}",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = "Tab",
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
             Box {
-                IconButton(
-                    onClick = { menuOpen = true },
-                    modifier = Modifier.size(36.dp),
-                ) {
+                IconButton(onClick = { menuOpen = true }) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Session options",
-                        modifier = Modifier.size(18.dp),
+                        contentDescription = "Session options for ${session.displayTitle}",
+                        modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = RoundedCornerShape(16.dp),
+                ) {
                     DropdownMenuItem(
                         text = { Text("Rename session") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
@@ -860,11 +1170,17 @@ private fun SessionBlock(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("End session") },
-                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
+                        text = { Text("End session", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
                         onClick = {
                             menuOpen = false
-                            onDestroySession()
+                            onRequestDestroySession()
                         },
                     )
                 }
@@ -882,7 +1198,6 @@ private fun SessionBlock(
                 onClick = { onOpenWindow(win) },
             )
         }
-        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -897,27 +1212,47 @@ private fun WindowRow(
     val primary = window.primaryPane
     val activity = window.highestActivity
 
-    val rowBg = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val rowBg by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "window_row_bg",
+    )
+
+    val (dotColor, statusText) = when (activity) {
+        ProgramActivity.WAITING -> statusColors.waiting to "Needs input"
+        ProgramActivity.WORKING -> statusColors.live to "Running"
+        ProgramActivity.ERROR -> statusColors.offline to "Error"
+        ProgramActivity.IDLE -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f) to "Idle"
+    }
+
+    val titleText = window.displayTitle
+    val candidateSub = primary?.status?.label
+        ?: primary?.displayPwd
+        ?: primary?.processName
+    val sub = when {
+        candidateSub.isNullOrBlank() -> null
+        candidateSub.trim() == titleText.trim() -> {
+            primary?.processName?.takeIf { it.isNotBlank() && it.trim() != titleText.trim() }
+        }
+        else -> candidateSub
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(rowBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .semantics { contentDescription = "$titleText, $statusText" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Activity indicator dot
-        val dotColor = when (activity) {
-            ProgramActivity.WAITING -> statusColors.waiting
-            ProgramActivity.WORKING -> statusColors.live
-            ProgramActivity.ERROR -> statusColors.offline
-            ProgramActivity.IDLE -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-        }
         Box(
             modifier = Modifier
                 .size(10.dp)
@@ -928,9 +1263,9 @@ private fun WindowRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = window.displayTitle,
+                    text = titleText,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -939,21 +1274,18 @@ private fun WindowRow(
                 if (window.panes.size > 1) {
                     Spacer(Modifier.width(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
                             text = "${window.panes.size} panes",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
                 }
             }
-            val sub = primary?.status?.label
-                ?: primary?.displayPwd
-                ?: primary?.processName
             if (!sub.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -969,6 +1301,55 @@ private fun WindowRow(
                 )
             }
         }
+
+        // Non-color-only state badge for attention/error states
+        if (activity == ProgramActivity.WAITING || activity == ProgramActivity.ERROR) {
+            Spacer(Modifier.width(8.dp))
+            val badgeBg = if (activity == ProgramActivity.WAITING) statusColors.waitingContainer else statusColors.offlineContainer
+            val badgeFg = if (activity == ProgramActivity.WAITING) statusColors.waiting else statusColors.offline
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = badgeBg,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (activity == ProgramActivity.WAITING) {
+                            Icons.Rounded.NotificationsActive
+                        } else {
+                            Icons.Rounded.ErrorOutline
+                        },
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (activity == ProgramActivity.WAITING) "Input" else "Error",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeFg,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun humanizeConnectionError(raw: String): String {
+    val cleaned = raw.trim()
+    val lower = cleaned.lowercase()
+    return when {
+        "failed to connect" in lower || "econnrefused" in lower ->
+            "Can't reach host — check Tailscale or that Rex is running"
+        "unable to resolve host" in lower || "unknownhost" in lower ->
+            "Host address couldn't be resolved — check MagicDNS or network"
+        "timeout" in lower || "timed out" in lower ->
+            "Connection timed out — host may be asleep or unreachable"
+        "ssl" in lower || "certificate" in lower || "handshake" in lower ->
+            "TLS handshake failed — verify HTTPS / Tailscale Serve on the host"
+        else -> cleaned.replace("to /", "to ")
     }
 }
 
@@ -981,6 +1362,7 @@ private fun HostEditorSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val mono = LocalMonoFontFamily.current
+    val isDark = LocalAppIsDark.current
 
     var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
     var address by remember(initial) { mutableStateOf(initial?.address.orEmpty()) }
@@ -993,6 +1375,10 @@ private fun HostEditorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = frostedSheetContainerColor(isDark),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        scrimColor = frostedSheetScrimColor(isDark),
     ) {
         Column(
             modifier = Modifier
@@ -1001,14 +1387,27 @@ private fun HostEditorSheet(
                 .padding(bottom = 28.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Dns,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
                 Text(
                     text = if (initial == null) "Add Rex host" else "Edit host",
                     style = MaterialTheme.typography.titleLarge,
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
 
             OutlinedTextField(
                 value = name,
@@ -1016,6 +1415,7 @@ private fun HostEditorSheet(
                 label = { Text("Label (optional)") },
                 placeholder = { Text("MacBook Pro") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
@@ -1045,6 +1445,7 @@ private fun HostEditorSheet(
                     }
                 },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -1059,6 +1460,7 @@ private fun HostEditorSheet(
                     onClick = {
                         errorMsg = onSave(name, address)
                     },
+                    shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(if (initial == null) "Connect" else "Save")
                 }

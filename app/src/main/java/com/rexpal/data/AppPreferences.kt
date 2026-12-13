@@ -36,6 +36,7 @@ data class AppSettings(
     val cursorShape: CursorShape = CursorShape.BLOCK,
     val hapticsEnabled: Boolean = true,
     val keepScreenOn: Boolean = false,
+    val alwaysShowQuickKeys: Boolean = false,
 )
 
 class AppPreferences(context: Context) {
@@ -98,6 +99,7 @@ class AppPreferences(context: Context) {
         cursorShape = CursorShape.fromKey(prefs.getString(KEY_CURSOR_SHAPE, null)),
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
         keepScreenOn = prefs.getBoolean(KEY_KEEP_AWAKE, false),
+        alwaysShowQuickKeys = prefs.getBoolean(KEY_ALWAYS_SHOW_QUICK_KEYS, false),
     )
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -110,6 +112,7 @@ class AppPreferences(context: Context) {
             .putString(KEY_CURSOR_SHAPE, updated.cursorShape.key)
             .putBoolean(KEY_HAPTICS, updated.hapticsEnabled)
             .putBoolean(KEY_KEEP_AWAKE, updated.keepScreenOn)
+            .putBoolean(KEY_ALWAYS_SHOW_QUICK_KEYS, updated.alwaysShowQuickKeys)
             .apply()
         _settings.value = updated
     }
@@ -123,5 +126,6 @@ class AppPreferences(context: Context) {
         private const val KEY_CURSOR_SHAPE = "cursor_shape"
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_KEEP_AWAKE = "keep_screen_on"
+        private const val KEY_ALWAYS_SHOW_QUICK_KEYS = "always_show_quick_keys"
     }
 }

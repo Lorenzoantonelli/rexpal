@@ -12,6 +12,9 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -25,12 +28,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -55,6 +61,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DesktopMac
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
@@ -62,9 +69,13 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Splitscreen
-import androidx.compose.material.icons.rounded.VerticalSplit
-import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.TableRows
+import androidx.compose.material.icons.rounded.ViewColumn
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -76,6 +87,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -97,6 +109,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -114,8 +128,16 @@ import com.rexpal.terminal.TerminalController
 import com.rexpal.terminal.TerminalKeyEncoder
 import com.rexpal.terminal.TerminalPalette
 import com.rexpal.terminal.TerminalSurfaceView
+import com.rexpal.ui.theme.LocalAppIsDark
 import com.rexpal.ui.theme.LocalMonoFontFamily
 import com.rexpal.ui.theme.LocalRexStatusColors
+import com.rexpal.ui.theme.frostedBorderColor
+import com.rexpal.ui.theme.frostedOverlay
+import com.rexpal.ui.theme.frostedSheetContainerColor
+import com.rexpal.ui.theme.frostedSheetScrimColor
+import com.rexpal.ui.theme.modalBackdropBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -142,6 +164,7 @@ fun TerminalWorkspaceScreen(
     uploadProgress: UploadProgress?,
     showBackButton: Boolean,
     enablePredictiveBack: Boolean,
+    alwaysShowQuickKeys: Boolean = false,
     isSidebarExpanded: Boolean = false,
     onToggleSidebar: (() -> Unit)? = null,
     onBack: () -> Unit,
@@ -161,6 +184,8 @@ fun TerminalWorkspaceScreen(
     val haptics = LocalRexHaptics.current
     val statusColors = LocalRexStatusColors.current
     val mono = LocalMonoFontFamily.current
+    val appIsDark = LocalAppIsDark.current
+    val terminalHaze = rememberHazeState()
 
     val activeFrame by controller.frame.collectAsState()
     val streamState by controller.streamState.collectAsState()
@@ -173,6 +198,7 @@ fun TerminalWorkspaceScreen(
     var lastAltTapMs by remember { mutableStateOf(0L) }
     var showCtrlChords by remember { mutableStateOf(false) }
     var showWorkspaceSheet by remember { mutableStateOf(false) }
+    var confirmClosePane by remember { mutableStateOf(false) }
     var longPressedUrl by remember { mutableStateOf<String?>(null) }
     var selectedText by remember { mutableStateOf<String?>(null) }
     var activeSurfaceRef by remember { mutableStateOf<TerminalSurfaceView?>(null) }
@@ -217,11 +243,14 @@ fun TerminalWorkspaceScreen(
 
     val hardwareKeyboardPresent = config.keyboard == Configuration.KEYBOARD_QWERTY &&
         config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val showQuickKeyBar = alwaysShowQuickKeys || !hardwareKeyboardPresent
+    val hasOpenModal = showWorkspaceSheet || longPressedUrl != null || confirmClosePane
 
     val terminalBg = Color(palette.background)
     val chromeSurface = if (palette.isDark) Color(0xFF171B22) else Color(0xFFEEF1F6)
     val chromeOnSurface = if (palette.isDark) Color(0xFFE6ECF5) else Color(0xFF141922)
     val chromeMuted = if (palette.isDark) Color(0xFF9AA6B8) else Color(0xFF525E70)
+    val chromeHairline = chromeOnSurface.copy(alpha = if (palette.isDark) 0.10f else 0.09f)
     val gutterColor = if (palette.isDark) Color(0xFF0A0D12) else Color(0xFFD5DCE6)
 
     val tiledPanes = remember(window?.panes) {
@@ -243,6 +272,7 @@ fun TerminalWorkspaceScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .modalBackdropBlur(active = hasOpenModal)
             .graphicsLayer {
                 val p = backProgress.coerceIn(0f, 1f)
                 val scale = 1f - (p * 0.08f)
@@ -286,7 +316,7 @@ fun TerminalWorkspaceScreen(
                             haptics.tap()
                             onBack()
                         },
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -300,7 +330,7 @@ fun TerminalWorkspaceScreen(
                             haptics.tick()
                             onToggleSidebar()
                         },
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = if (isSidebarExpanded) {
@@ -317,12 +347,15 @@ fun TerminalWorkspaceScreen(
                 }
 
                 // Tappable context pill (session / window title)
+                val contextPillShape = RoundedCornerShape(16.dp)
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = terminalBg.copy(alpha = 0.65f),
+                    shape = contextPillShape,
+                    color = terminalBg.copy(alpha = if (palette.isDark) 0.72f else 0.80f),
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .heightIn(min = 44.dp)
+                        .clip(contextPillShape)
+                        .border(0.75.dp, chromeHairline, contextPillShape)
                         .clickable {
                             haptics.tap()
                             showWorkspaceSheet = true
@@ -332,16 +365,17 @@ fun TerminalWorkspaceScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val dotColor = when (streamState) {
-                            StreamState.Live -> statusColors.live
-                            StreamState.Connecting, StreamState.LoadingSnapshot, is StreamState.Reconnecting -> statusColors.waiting
-                            StreamState.PaneClosed, is StreamState.Error, StreamState.Idle -> statusColors.offline
+                        val (dotColor, streamDesc) = when (streamState) {
+                            StreamState.Live -> statusColors.live to "Live"
+                            StreamState.Connecting, StreamState.LoadingSnapshot, is StreamState.Reconnecting -> statusColors.waiting to "Connecting"
+                            StreamState.PaneClosed, is StreamState.Error, StreamState.Idle -> statusColors.offline to "Disconnected"
                         }
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(dotColor),
+                                .background(dotColor)
+                                .semantics { contentDescription = "Stream status: $streamDesc" },
                         )
                         Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -386,60 +420,96 @@ fun TerminalWorkspaceScreen(
 
                 // Zoom / Unzoom pill when window has split panes
                 if (hasSplits) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isZoomed) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            terminalBg.copy(alpha = 0.65f)
-                        },
+                    val zoomPillShape = RoundedCornerShape(12.dp)
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .minimumInteractiveComponentSize()
+                            .clip(zoomPillShape)
                             .clickable {
                                 haptics.switchPane()
                                 onToggleZoom(activeBlockId)
                             },
+                    ) {
+                        Surface(
+                            shape = zoomPillShape,
+                            color = if (isZoomed) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                terminalBg.copy(alpha = 0.72f)
+                            },
+                            modifier = Modifier.border(0.75.dp, chromeHairline, zoomPillShape),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isZoomed) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                    contentDescription = if (isZoomed) "Unzoom split" else "Zoom pane full screen",
+                                    tint = if (isZoomed) MaterialTheme.colorScheme.onPrimaryContainer else chromeOnSurface,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                if (isZoomed) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Zoom",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+
+                // PTY Ownership pill (tap to Release to desk or Take over on phone)
+                val ownerShape = RoundedCornerShape(12.dp)
+                val ownerFg = if (isOwned) statusColors.live else statusColors.waiting
+                val ownerBg = if (isOwned) statusColors.liveContainer else statusColors.waitingContainer
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(ownerShape)
+                        .clickable {
+                            haptics.confirm()
+                            if (isOwned) controller.releaseOwnership() else controller.takeOwnership()
+                        }
+                        .semantics {
+                            contentDescription = if (isOwned) {
+                                "Terminal sized for phone. Tap to release control to desk."
+                            } else {
+                                "Terminal sized for desk. Tap to take over on phone."
+                            }
+                        },
+                ) {
+                    Surface(
+                        shape = ownerShape,
+                        color = ownerBg.copy(alpha = 0.9f),
+                        modifier = Modifier.border(0.75.dp, ownerFg.copy(alpha = 0.25f), ownerShape),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
                         ) {
                             Icon(
-                                imageVector = if (isZoomed) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                                contentDescription = if (isZoomed) "Unzoom split" else "Zoom pane full screen",
-                                tint = if (isZoomed) MaterialTheme.colorScheme.onPrimaryContainer else chromeOnSurface,
-                                modifier = Modifier.size(16.dp),
+                                imageVector = if (isOwned) Icons.Rounded.Smartphone else Icons.Rounded.DesktopMac,
+                                contentDescription = null,
+                                tint = ownerFg,
+                                modifier = Modifier.size(14.dp),
                             )
-                            if (isZoomed) {
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Zoom",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isOwned) "Phone" else "Desk",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ownerFg,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
-                }
-
-                // PTY Ownership pill (tap to Release or Take over)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isOwned) statusColors.liveContainer else statusColors.waitingContainer,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            haptics.confirm()
-                            if (isOwned) controller.releaseOwnership() else controller.takeOwnership()
-                        },
-                ) {
-                    Text(
-                        text = if (isOwned) "Phone" else "Desk",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isOwned) statusColors.live else statusColors.waiting,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
                 }
 
                 IconButton(
@@ -447,7 +517,7 @@ fun TerminalWorkspaceScreen(
                         haptics.tap()
                         filePicker.launch(arrayOf("*/*"))
                     },
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AttachFile,
@@ -456,6 +526,7 @@ fun TerminalWorkspaceScreen(
                     )
                 }
             }
+            HorizontalDivider(thickness = 0.75.dp, color = chromeHairline)
 
             if (uploadProgress != null) {
                 LinearProgressIndicator(
@@ -465,13 +536,18 @@ fun TerminalWorkspaceScreen(
             }
 
             // Main terminal canvas area: single full-screen pane (or zoomed) OR live simultaneous tiled splits
-            BoxWithConstraints(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clipToBounds()
-                    .background(if (hasSplits && !isZoomed) gutterColor else terminalBg),
+                    .clipToBounds(),
             ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hazeSource(terminalHaze)
+                        .background(if (hasSplits && !isZoomed) gutterColor else terminalBg),
+                ) {
                 if (!hasSplits || isZoomed) {
                     val targetId = zoomedBlockId ?: activeBlockId
                     val targetCtrl = paneControllers[targetId] ?: controller
@@ -555,8 +631,9 @@ fun TerminalWorkspaceScreen(
                         }
                     }
                 }
+                }
 
-                // Connection / stream state banner if reconnecting or closed
+                // Connection / stream state banner (frosted backdrop blur over live terminal)
                 val statusBanner = when (val st = streamState) {
                     StreamState.Connecting -> "Opening terminal stream…"
                     StreamState.LoadingSnapshot -> "Restoring Ghostty snapshot…"
@@ -566,23 +643,27 @@ fun TerminalWorkspaceScreen(
                     StreamState.Live, StreamState.Idle -> null
                 }
                 if (statusBanner != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = chromeSurface.copy(alpha = 0.92f),
+                    Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 10.dp),
+                            .padding(top = 12.dp)
+                            .frostedOverlay(
+                                hazeState = terminalHaze,
+                                baseColor = chromeSurface,
+                                isDark = palette.isDark,
+                                shape = RoundedCornerShape(999.dp),
+                            ),
                     ) {
                         Text(
                             text = statusBanner,
                             style = MaterialTheme.typography.labelMedium,
                             color = chromeOnSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
                 }
 
-                // Pinch-to-zoom live HUD
+                // Pinch-to-zoom live frosted HUD
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showZoomHud,
                     enter = fadeIn(),
@@ -591,20 +672,24 @@ fun TerminalWorkspaceScreen(
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = chromeSurface.copy(alpha = 0.94f),
+                    Box(
+                        modifier = Modifier.frostedOverlay(
+                            hazeState = terminalHaze,
+                            baseColor = chromeSurface,
+                            isDark = palette.isDark,
+                            shape = RoundedCornerShape(999.dp),
+                        ),
                     ) {
                         Text(
                             text = "${fontSizeSp.roundToInt()}sp · $gridLabel",
                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
                             color = chromeOnSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
                 }
 
-                // Text selection floating copy bar
+                // Text selection floating frosted copy bar
                 androidx.compose.animation.AnimatedVisibility(
                     visible = selectedText != null,
                     enter = fadeIn(),
@@ -613,10 +698,13 @@ fun TerminalWorkspaceScreen(
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shadowElevation = 4.dp,
+                    Box(
+                        modifier = Modifier.frostedOverlay(
+                            hazeState = terminalHaze,
+                            baseColor = MaterialTheme.colorScheme.primaryContainer,
+                            isDark = appIsDark,
+                            shape = RoundedCornerShape(999.dp),
+                        ),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -642,7 +730,7 @@ fun TerminalWorkspaceScreen(
                                     haptics.tick()
                                     activeSurfaceRef?.clearSelection()
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Clear selection", modifier = Modifier.size(18.dp))
                             }
@@ -650,34 +738,56 @@ fun TerminalWorkspaceScreen(
                     }
                 }
 
-                // Scrollback "Jump to live" pill
+                // Scrollback "Jump to live" frosted pill
                 androidx.compose.animation.AnimatedVisibility(
                     visible = activeFrame?.isScrolledBack == true,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(12.dp),
+                        .padding(14.dp),
                 ) {
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.confirm()
-                            controller.scrollToBottom()
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .frostedOverlay(
+                                hazeState = terminalHaze,
+                                baseColor = MaterialTheme.colorScheme.primaryContainer,
+                                isDark = appIsDark,
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .clickable {
+                                haptics.confirm()
+                                controller.scrollToBottom()
+                            },
                     ) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Live")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Live",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
             }
 
             // Ctrl quick-chord strip (shown on long-press of Ctrl; stays open for repeated chords like C-c C-c)
-            AnimatedVisibility(visible = showCtrlChords && !hardwareKeyboardPresent) {
+            AnimatedVisibility(visible = showCtrlChords && showQuickKeyBar) {
                 CtrlChordRow(
                     bg = chromeSurface,
                     fg = chromeOnSurface,
+                    hairline = chromeHairline,
                     mono = mono,
                     onChord = { ch ->
                         haptics.confirm()
@@ -688,11 +798,12 @@ fun TerminalWorkspaceScreen(
                 )
             }
 
-            // IME-docked tactile quick-key bar (hidden automatically when a hardware keyboard is attached)
-            if (!hardwareKeyboardPresent) {
+            // IME-docked tactile quick-key bar (hidden automatically when a hardware keyboard is attached unless forced)
+            if (showQuickKeyBar) {
                 QuickKeyBar(
                     bg = chromeSurface,
                     fg = chromeOnSurface,
+                    hairline = chromeHairline,
                     ctrlState = ctrlState,
                     altState = altState,
                     mono = mono,
@@ -795,9 +906,9 @@ fun TerminalWorkspaceScreen(
                 onToggleZoom(activeBlockId)
             },
             onCloseActivePane = {
-                haptics.confirm()
+                haptics.tap()
                 showWorkspaceSheet = false
-                onClosePane(activeBlockId)
+                confirmClosePane = true
             },
             onToggleOwnership = {
                 haptics.confirm()
@@ -812,9 +923,57 @@ fun TerminalWorkspaceScreen(
         )
     }
 
+    if (confirmClosePane) {
+        val paneTitle = activePane?.displayTitle ?: "current pane"
+        AlertDialog(
+            onDismissRequest = { confirmClosePane = false },
+            shape = RoundedCornerShape(24.dp),
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Close \"$paneTitle\"?") },
+            text = {
+                Text(
+                    text = "Any running shell or agent inside this pane will be terminated.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        confirmClosePane = false
+                        onClosePane(activeBlockId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Close pane")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClosePane = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     // Long-pressed hyperlink BottomSheet
     longPressedUrl?.let { url ->
-        ModalBottomSheet(onDismissRequest = { longPressedUrl = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { longPressedUrl = null },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = frostedSheetContainerColor(appIsDark),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            scrimColor = frostedSheetScrimColor(appIsDark),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1040,9 +1199,9 @@ private fun SplitGesturePreviewOverlay(
             ) {
                 Icon(
                     imageVector = if (direction == SplitDirection.RIGHT) {
-                        Icons.Rounded.VerticalSplit
+                        Icons.Rounded.ViewColumn
                     } else {
-                        Icons.Rounded.ViewAgenda
+                        Icons.Rounded.TableRows
                     },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1063,38 +1222,46 @@ private fun SplitGesturePreviewOverlay(
 private fun CtrlChordRow(
     bg: Color,
     fg: Color,
+    hairline: Color,
     mono: androidx.compose.ui.text.font.FontFamily,
     onChord: (Char) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val chords = listOf('c' to "C-c", 'd' to "C-d", 'z' to "C-z", 'l' to "C-l", 'r' to "C-r", 'a' to "C-a", 'e' to "C-e", 'w' to "C-w")
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(bg)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for ((ch, label) in chords) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onChord(ch) },
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                )
+    Column(modifier = Modifier.fillMaxWidth().background(bg)) {
+        HorizontalDivider(thickness = 0.75.dp, color = hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for ((ch, label) in chords) {
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable { onChord(ch) },
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
             }
-        }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Rounded.Close, contentDescription = "Close Ctrl chords", tint = fg, modifier = Modifier.size(16.dp))
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close Ctrl chords", tint = fg, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -1103,6 +1270,7 @@ private fun CtrlChordRow(
 private fun QuickKeyBar(
     bg: Color,
     fg: Color,
+    hairline: Color,
     ctrlState: ModifierState,
     altState: ModifierState,
     mono: androidx.compose.ui.text.font.FontFamily,
@@ -1115,44 +1283,48 @@ private fun QuickKeyBar(
     onLongPressAlt: () -> Unit,
     onPaste: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(bg)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        KeyCap(label = "ESC", fg = fg, mono = mono, onClick = { onQuickKey(QuickKey.ESC) })
-        KeyCap(label = "TAB", fg = fg, mono = mono, onClick = { onQuickKey(QuickKey.TAB) })
-        KeyCap(label = "^C", fg = fg, mono = mono, onClick = onCtrlC)
-        ModifierCap(
-            label = if (ctrlState == ModifierState.LOCKED) "CTRL●" else "CTRL",
-            state = ctrlState,
-            fg = fg,
-            mono = mono,
-            onClick = onTapCtrl,
-            onLongClick = onLongPressCtrl,
-        )
-        ModifierCap(
-            label = if (altState == ModifierState.LOCKED) "ALT●" else "ALT",
-            state = altState,
-            fg = fg,
-            mono = mono,
-            onClick = onTapAlt,
-            onLongClick = onLongPressAlt,
-        )
-        IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", fg) { onQuickKey(QuickKey.LEFT) }
-        IconKeyCap(Icons.Rounded.KeyboardArrowDown, "Down", fg) { onQuickKey(QuickKey.DOWN) }
-        IconKeyCap(Icons.Rounded.KeyboardArrowUp, "Up", fg) { onQuickKey(QuickKey.UP) }
-        IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right", fg) { onQuickKey(QuickKey.RIGHT) }
-        KeyCap(label = "/", fg = fg, mono = mono, onClick = { onLiteral("/") })
-        KeyCap(label = "-", fg = fg, mono = mono, onClick = { onLiteral("-") })
-        KeyCap(label = "|", fg = fg, mono = mono, onClick = { onLiteral("|") })
-        KeyCap(label = "~", fg = fg, mono = mono, onClick = { onLiteral("~") })
-        IconKeyCap(Icons.Rounded.ContentPaste, "Paste", fg, onPaste)
-        IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardReturn, "Return", fg) { onLiteral("\r") }
+    Column(modifier = Modifier.fillMaxWidth().background(bg)) {
+        HorizontalDivider(thickness = 0.75.dp, color = hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            KeyCap(label = "ESC", fg = fg, hairline = hairline, mono = mono, onClick = { onQuickKey(QuickKey.ESC) })
+            KeyCap(label = "TAB", fg = fg, hairline = hairline, mono = mono, onClick = { onQuickKey(QuickKey.TAB) })
+            KeyCap(label = "^C", fg = fg, hairline = hairline, mono = mono, onClick = onCtrlC)
+            ModifierCap(
+                label = if (ctrlState == ModifierState.LOCKED) "CTRL●" else "CTRL",
+                state = ctrlState,
+                fg = fg,
+                hairline = hairline,
+                mono = mono,
+                onClick = onTapCtrl,
+                onLongClick = onLongPressCtrl,
+            )
+            ModifierCap(
+                label = if (altState == ModifierState.LOCKED) "ALT●" else "ALT",
+                state = altState,
+                fg = fg,
+                hairline = hairline,
+                mono = mono,
+                onClick = onTapAlt,
+                onLongClick = onLongPressAlt,
+            )
+            IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", fg, hairline) { onQuickKey(QuickKey.LEFT) }
+            IconKeyCap(Icons.Rounded.KeyboardArrowDown, "Down", fg, hairline) { onQuickKey(QuickKey.DOWN) }
+            IconKeyCap(Icons.Rounded.KeyboardArrowUp, "Up", fg, hairline) { onQuickKey(QuickKey.UP) }
+            IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right", fg, hairline) { onQuickKey(QuickKey.RIGHT) }
+            KeyCap(label = "/", fg = fg, hairline = hairline, mono = mono, onClick = { onLiteral("/") })
+            KeyCap(label = "-", fg = fg, hairline = hairline, mono = mono, onClick = { onLiteral("-") })
+            KeyCap(label = "|", fg = fg, hairline = hairline, mono = mono, onClick = { onLiteral("|") })
+            KeyCap(label = "~", fg = fg, hairline = hairline, mono = mono, onClick = { onLiteral("~") })
+            IconKeyCap(Icons.Rounded.ContentPaste, "Paste", fg, hairline, onPaste)
+            IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardReturn, "Return", fg, hairline) { onLiteral("\r") }
+        }
     }
 }
 
@@ -1160,20 +1332,23 @@ private fun QuickKeyBar(
 private fun KeyCap(
     label: String,
     fg: Color,
+    hairline: Color,
     mono: androidx.compose.ui.text.font.FontFamily,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(11.dp)
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = shape,
         color = fg.copy(alpha = 0.08f),
         modifier = Modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(42.dp)
+            .clip(shape)
+            .border(0.6.dp, hairline, shape)
             .clickable(onClick = onClick),
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 11.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
         ) {
             Text(
                 text = label,
@@ -1189,18 +1364,21 @@ private fun IconKeyCap(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     description: String,
     fg: Color,
+    hairline: Color,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(11.dp)
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = shape,
         color = fg.copy(alpha = 0.08f),
         modifier = Modifier
-            .size(width = 38.dp, height = 38.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(width = 42.dp, height = 42.dp)
+            .clip(shape)
+            .border(0.6.dp, hairline, shape)
             .clickable(onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = description, tint = fg, modifier = Modifier.size(19.dp))
+            Icon(icon, contentDescription = description, tint = fg, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1211,20 +1389,31 @@ private fun ModifierCap(
     label: String,
     state: ModifierState,
     fg: Color,
+    hairline: Color,
     mono: androidx.compose.ui.text.font.FontFamily,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val active = state != ModifierState.OFF
-    val container = if (active) MaterialTheme.colorScheme.primary else fg.copy(alpha = 0.08f)
-    val content = if (active) MaterialTheme.colorScheme.onPrimary else fg
+    val container by animateColorAsState(
+        targetValue = if (active) MaterialTheme.colorScheme.primary else fg.copy(alpha = 0.08f),
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "mod_cap_bg",
+    )
+    val content by animateColorAsState(
+        targetValue = if (active) MaterialTheme.colorScheme.onPrimary else fg,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "mod_cap_fg",
+    )
+    val shape = RoundedCornerShape(11.dp)
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = shape,
         color = container,
         modifier = Modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(42.dp)
+            .clip(shape)
+            .border(0.6.dp, if (active) Color.Transparent else hairline, shape)
             // Omit onDoubleClick so taps activate immediately (0ms latency) instead of waiting 300ms.
             .combinedClickable(
                 onClick = onClick,
@@ -1233,7 +1422,7 @@ private fun ModifierCap(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 11.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
         ) {
             Text(
                 text = label,
@@ -1244,7 +1433,7 @@ private fun ModifierCap(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun WorkspaceActionSheet(
     session: SessionInfo,
@@ -1266,8 +1455,16 @@ private fun WorkspaceActionSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val statusColors = LocalRexStatusColors.current
+    val isDark = LocalAppIsDark.current
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = frostedSheetContainerColor(isDark),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        scrimColor = frostedSheetScrimColor(isDark),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1289,35 +1486,40 @@ private fun WorkspaceActionSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                FilledTonalButton(onClick = onCreateWindow) {
+                FilledTonalButton(
+                    onClick = onCreateWindow,
+                    shape = RoundedCornerShape(14.dp),
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("New tab")
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // Quick pane actions row
+            // Quick pane actions (Row 1: Split right & Split down with clear layout icons)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 FilledTonalButton(
                     onClick = { onSplit(SplitDirection.RIGHT) },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                 ) {
-                    Icon(Icons.Rounded.VerticalSplit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ViewColumn, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Split right", maxLines = 1)
                 }
                 FilledTonalButton(
                     onClick = { onSplit(SplitDirection.DOWN) },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                 ) {
-                    Icon(Icons.Rounded.ViewAgenda, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.TableRows, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Split down", maxLines = 1)
                 }
@@ -1325,15 +1527,31 @@ private fun WorkspaceActionSheet(
 
             Spacer(Modifier.height(8.dp))
 
+            // Row 2: Ownership toggle ALWAYS accessible + Zoom (in splits) or Send file (single pane)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                FilledTonalButton(
+                    onClick = onToggleOwnership,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isOwned) Icons.Rounded.DesktopMac else Icons.Rounded.Smartphone,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isOwned) "Release to desk" else "Take over", maxLines = 1)
+                }
                 if (hasSplits) {
                     FilledTonalButton(
                         onClick = onToggleZoom,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                     ) {
                         Icon(
                             imageVector = if (isZoomed) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
@@ -1345,36 +1563,32 @@ private fun WorkspaceActionSheet(
                     }
                 } else {
                     FilledTonalButton(
-                        onClick = onToggleOwnership,
+                        onClick = onUpload,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                     ) {
-                        Icon(Icons.Rounded.Splitscreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isOwned) "Release to desk" else "Take over", maxLines = 1)
+                        Text("Send file", maxLines = 1)
                     }
-                }
-                FilledTonalButton(
-                    onClick = onUpload,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                ) {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Send file", maxLines = 1)
                 }
             }
 
             Spacer(Modifier.height(14.dp))
-            Text(
-                text = "Gestures: 2-finger swipe right/down to split · double-tap a pane to zoom",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                GestureHintChip("2-finger swipe · Split")
+                GestureHintChip("Double-tap · Zoom")
+                GestureHintChip("Pinch · Font size")
+            }
 
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
             Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(Modifier.height(10.dp))
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1389,20 +1603,22 @@ private fun WorkspaceActionSheet(
                         ProgramActivity.ERROR -> statusColors.offline
                         ProgramActivity.IDLE -> MaterialTheme.colorScheme.outline
                     }
+                    val rowShape = RoundedCornerShape(14.dp)
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = rowShape,
                         color = if (current) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                         } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
                         },
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(rowShape)
                             .clickable { onSelectWindow(win) },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -1416,29 +1632,35 @@ private fun WorkspaceActionSheet(
                                 Text(
                                     text = win.displayTitle,
                                     style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val sub = win.primaryPane?.displayPwd ?: "${win.panes.size} pane(s)"
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                val sub = win.primaryPane?.displayPwd?.takeIf { it != win.displayTitle }
+                                    ?: if (win.panes.size > 1) "${win.panes.size} panes" else null
+                                if (!sub.isNullOrBlank()) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             if (session.windows.size > 1) {
                                 IconButton(
                                     onClick = { onCloseWindow(win.windowId) },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         Icons.Rounded.Close,
-                                        contentDescription = "Close tab",
+                                        contentDescription = "Close tab ${win.displayTitle}",
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
+                            } else {
+                                Spacer(Modifier.width(10.dp))
                             }
                         }
                     }
@@ -1455,6 +1677,21 @@ private fun WorkspaceActionSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GestureHintChip(text: String) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }
 
