@@ -60,6 +60,7 @@ RexPal is an independent, original open-source codebase and UI design, released 
 - **[RexPocket](https://github.com/leizhiyuan/rexpocket)** by Lei Zhiyuan and contributors — referenced to understand the Rex wire protocol and connection flow. No source code or UI design was copied.
 - **[Ghostty / `libghostty-vt`](https://github.com/ghostty-org/ghostty)** by Mitchell Hashimoto and contributors (MIT License) — terminal emulation and `GHOSTSNP` snapshot decoding, compiled from upstream `vt-1.0.2`.
 - **[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)** & **[Nerd Fonts](https://github.com/ryanoasis/nerd-fonts)** (SIL Open Font License 1.1 / MIT License) — bundled monospace typeface (`JetBrainsMonoNerdFontMono` v3.4.0).
+- **[Noto Sans Symbols 2](https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2)** (SIL Open Font License 1.1) — bundled Unicode symbol fallback for technical/TUI glyphs.
 - **[OkHttp](https://square.github.io/okhttp/)**, **Jetpack Compose**, and **Material 3** (Apache License 2.0).
 
 ## License

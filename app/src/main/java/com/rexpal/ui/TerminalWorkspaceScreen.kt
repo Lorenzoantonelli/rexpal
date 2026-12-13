@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -168,6 +169,8 @@ fun TerminalWorkspaceScreen(
 
     var ctrlState by remember { mutableStateOf(ModifierState.OFF) }
     var altState by remember { mutableStateOf(ModifierState.OFF) }
+    var lastCtrlTapMs by remember { mutableStateOf(0L) }
+    var lastAltTapMs by remember { mutableStateOf(0L) }
     var showCtrlChords by remember { mutableStateOf(false) }
     var showWorkspaceSheet by remember { mutableStateOf(false) }
     var longPressedUrl by remember { mutableStateOf<String?>(null) }
@@ -670,7 +673,7 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // Ctrl quick-chord strip (shown on long-press of Ctrl)
+            // Ctrl quick-chord strip (shown on long-press of Ctrl; stays open for repeated chords like C-c C-c)
             AnimatedVisibility(visible = showCtrlChords && !hardwareKeyboardPresent) {
                 CtrlChordRow(
                     bg = chromeSurface,
@@ -679,7 +682,6 @@ fun TerminalWorkspaceScreen(
                     onChord = { ch ->
                         haptics.confirm()
                         controller.sendInput(TerminalKeyEncoder.encodeControlChord(ch))
-                        showCtrlChords = false
                         ctrlState = ModifierState.OFF
                     },
                     onDismiss = { showCtrlChords = false },
@@ -699,30 +701,46 @@ fun TerminalWorkspaceScreen(
                         val (c, a) = consumeModifiers()
                         controller.sendInput(TerminalKeyEncoder.encodeQuickKey(key, ctrl = c, alt = a))
                     },
+                    onCtrlC = {
+                        haptics.confirm()
+                        ctrlState = ModifierState.OFF
+                        altState = ModifierState.OFF
+                        controller.sendInput(TerminalKeyEncoder.encodeControlChord('c'))
+                    },
                     onLiteral = { literal ->
                         haptics.tap()
                         val (c, a) = consumeModifiers()
                         controller.sendInput(TerminalKeyEncoder.applyModifiersToText(literal, ctrl = c, alt = a))
                     },
-                    onToggleCtrl = { lock ->
+                    onTapCtrl = {
+                        val now = SystemClock.uptimeMillis()
+                        val quickSecondTap = (now - lastCtrlTapMs) < 350L
+                        lastCtrlTapMs = now
                         haptics.tick()
-                        ctrlState = when {
-                            lock -> ModifierState.LOCKED
-                            ctrlState == ModifierState.OFF -> ModifierState.ONE_SHOT
-                            else -> ModifierState.OFF
+                        ctrlState = when (ctrlState) {
+                            ModifierState.OFF -> ModifierState.ONE_SHOT
+                            ModifierState.ONE_SHOT -> if (quickSecondTap) ModifierState.LOCKED else ModifierState.OFF
+                            ModifierState.LOCKED -> ModifierState.OFF
                         }
                     },
                     onLongPressCtrl = {
                         haptics.longPress()
                         showCtrlChords = !showCtrlChords
                     },
-                    onToggleAlt = { lock ->
+                    onTapAlt = {
+                        val now = SystemClock.uptimeMillis()
+                        val quickSecondTap = (now - lastAltTapMs) < 350L
+                        lastAltTapMs = now
                         haptics.tick()
-                        altState = when {
-                            lock -> ModifierState.LOCKED
-                            altState == ModifierState.OFF -> ModifierState.ONE_SHOT
-                            else -> ModifierState.OFF
+                        altState = when (altState) {
+                            ModifierState.OFF -> ModifierState.ONE_SHOT
+                            ModifierState.ONE_SHOT -> if (quickSecondTap) ModifierState.LOCKED else ModifierState.OFF
+                            ModifierState.LOCKED -> ModifierState.OFF
                         }
+                    },
+                    onLongPressAlt = {
+                        haptics.longPress()
+                        altState = if (altState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED
                     },
                     onPaste = {
                         val pasted = readClipboardText(context)
@@ -1089,10 +1107,12 @@ private fun QuickKeyBar(
     altState: ModifierState,
     mono: androidx.compose.ui.text.font.FontFamily,
     onQuickKey: (QuickKey) -> Unit,
+    onCtrlC: () -> Unit,
     onLiteral: (String) -> Unit,
-    onToggleCtrl: (lock: Boolean) -> Unit,
+    onTapCtrl: () -> Unit,
     onLongPressCtrl: () -> Unit,
-    onToggleAlt: (lock: Boolean) -> Unit,
+    onTapAlt: () -> Unit,
+    onLongPressAlt: () -> Unit,
     onPaste: () -> Unit,
 ) {
     Row(
@@ -1106,13 +1126,13 @@ private fun QuickKeyBar(
     ) {
         KeyCap(label = "ESC", fg = fg, mono = mono, onClick = { onQuickKey(QuickKey.ESC) })
         KeyCap(label = "TAB", fg = fg, mono = mono, onClick = { onQuickKey(QuickKey.TAB) })
+        KeyCap(label = "^C", fg = fg, mono = mono, onClick = onCtrlC)
         ModifierCap(
             label = if (ctrlState == ModifierState.LOCKED) "CTRL●" else "CTRL",
             state = ctrlState,
             fg = fg,
             mono = mono,
-            onClick = { onToggleCtrl(false) },
-            onDoubleClick = { onToggleCtrl(true) },
+            onClick = onTapCtrl,
             onLongClick = onLongPressCtrl,
         )
         ModifierCap(
@@ -1120,9 +1140,8 @@ private fun QuickKeyBar(
             state = altState,
             fg = fg,
             mono = mono,
-            onClick = { onToggleAlt(false) },
-            onDoubleClick = { onToggleAlt(true) },
-            onLongClick = { onToggleAlt(true) },
+            onClick = onTapAlt,
+            onLongClick = onLongPressAlt,
         )
         IconKeyCap(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", fg) { onQuickKey(QuickKey.LEFT) }
         IconKeyCap(Icons.Rounded.KeyboardArrowDown, "Down", fg) { onQuickKey(QuickKey.DOWN) }
@@ -1194,7 +1213,6 @@ private fun ModifierCap(
     fg: Color,
     mono: androidx.compose.ui.text.font.FontFamily,
     onClick: () -> Unit,
-    onDoubleClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val active = state != ModifierState.OFF
@@ -1207,9 +1225,9 @@ private fun ModifierCap(
         modifier = Modifier
             .height(38.dp)
             .clip(RoundedCornerShape(8.dp))
+            // Omit onDoubleClick so taps activate immediately (0ms latency) instead of waiting 300ms.
             .combinedClickable(
                 onClick = onClick,
-                onDoubleClick = onDoubleClick,
                 onLongClick = onLongClick,
             ),
     ) {

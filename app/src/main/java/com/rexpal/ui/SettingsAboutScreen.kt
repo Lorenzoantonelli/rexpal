@@ -120,6 +120,13 @@ private val OpenSourceDisclosures = listOf(
         licenseAsset = "licenses/JetBrainsMono-OFL.txt",
     ),
     DisclosureEntry(
+        name = "Noto Sans Symbols 2",
+        role = "Bundled Unicode symbol fallback · SIL OFL 1.1",
+        detail = "Provides technical and geometric Unicode symbols (such as media triangles and TUI indicators) missing from monospace fonts.",
+        url = "https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2",
+        licenseAsset = "licenses/NotoSansSymbols2-OFL.txt",
+    ),
+    DisclosureEntry(
         name = "OkHttp, Jetpack Compose & Material 3",
         role = "Networking & Android UI · Apache License 2.0",
         detail = "Square OkHttp and AndroidX Jetpack Compose libraries.",

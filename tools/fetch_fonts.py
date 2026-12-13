@@ -21,6 +21,13 @@ FONT_FILES = [
     ("BoldItalic/JetBrainsMonoNerdFontMono-BoldItalic.ttf", "JetBrainsMonoNerdFontMono-BoldItalic.ttf"),
 ]
 
+EXTRA_FONT_FILES = [
+    (
+        "https://github.com/google/fonts/raw/main/ofl/notosanssymbols2/NotoSansSymbols2-Regular.ttf",
+        "NotoSansSymbols2-Regular.ttf",
+    ),
+]
+
 LICENSE_FILES = [
     (
         f"https://github.com/ryanoasis/nerd-fonts/raw/{NERD_FONTS_TAG}/LICENSE",
@@ -29,6 +36,10 @@ LICENSE_FILES = [
     (
         "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/OFL.txt",
         LICENSES_DIR / "JetBrainsMono-OFL.txt",
+    ),
+    (
+        "https://github.com/google/fonts/raw/main/ofl/notosanssymbols2/OFL.txt",
+        LICENSES_DIR / "NotoSansSymbols2-OFL.txt",
     ),
 ]
 
@@ -50,6 +61,8 @@ def download(url: str, dest: Path) -> None:
 def main() -> None:
     for rel_url, out_name in FONT_FILES:
         download(f"{BASE_URL}/{rel_url}", FONTS_DIR / out_name)
+    for url, out_name in EXTRA_FONT_FILES:
+        download(url, FONTS_DIR / out_name)
     for url, dest in LICENSE_FILES:
         download(url, dest)
 
