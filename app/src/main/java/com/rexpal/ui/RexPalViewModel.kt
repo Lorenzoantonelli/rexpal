@@ -55,6 +55,7 @@ enum class AppScreen {
     HUB,
     TERMINAL,
     SETTINGS,
+    ABOUT,
 }
 
 class RexPalViewModel(application: Application) : AndroidViewModel(application) {
@@ -215,6 +216,10 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
 
     fun navigateToSettings() {
         _currentScreen.value = AppScreen.SETTINGS
+    }
+
+    fun navigateToAbout() {
+        _currentScreen.value = AppScreen.ABOUT
     }
 
     fun openPane(hostId: String, sessionId: String, windowId: String, blockId: String) {

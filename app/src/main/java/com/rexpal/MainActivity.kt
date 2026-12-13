@@ -45,10 +45,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.rexpal.haptics.ProvideRexHaptics
 import com.rexpal.terminal.TerminalPalettes
+import com.rexpal.ui.AboutScreen
 import com.rexpal.ui.AppScreen
 import com.rexpal.ui.HubScreen
 import com.rexpal.ui.RexPalViewModel
-import com.rexpal.ui.SettingsAboutScreen
+import com.rexpal.ui.SettingsScreen
 import com.rexpal.ui.TerminalWorkspaceScreen
 import com.rexpal.ui.theme.RexPalTheme
 
@@ -116,21 +117,36 @@ class MainActivity : ComponentActivity() {
                             val isExpanded = maxWidth >= 840.dp
                             var sidebarExpanded by rememberSaveable { mutableStateOf(true) }
 
-                            if (screen == AppScreen.SETTINGS) {
-                                SettingsAboutScreen(
-                                    settings = settings,
-                                    appIsDark = isDark,
-                                    tailscaleStatus = tailscaleStatus,
-                                    onBack = { viewModel.navigateToHub() },
-                                    onThemeMode = viewModel::setThemeMode,
-                                    onDynamicColor = viewModel::setDynamicColor,
-                                    onPalette = viewModel::setPalette,
-                                    onFontSize = viewModel::setFontSize,
-                                    onCursorShape = viewModel::setCursorShape,
-                                    onHaptics = viewModel::setHapticsEnabled,
-                                    onKeepScreenOn = viewModel::setKeepScreenOn,
-                                    onAlwaysShowQuickKeys = viewModel::setAlwaysShowQuickKeys,
-                                )
+                            if (screen == AppScreen.SETTINGS || screen == AppScreen.ABOUT) {
+                                AnimatedContent(
+                                    targetState = screen,
+                                    transitionSpec = {
+                                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                    },
+                                    label = "rexpal_settings_about",
+                                ) { activeSubScreen ->
+                                    if (activeSubScreen == AppScreen.ABOUT) {
+                                        AboutScreen(
+                                            onBack = { viewModel.navigateToSettings() },
+                                        )
+                                    } else {
+                                        SettingsScreen(
+                                            settings = settings,
+                                            appIsDark = isDark,
+                                            tailscaleStatus = tailscaleStatus,
+                                            onBack = { viewModel.navigateToHub() },
+                                            onOpenAbout = { viewModel.navigateToAbout() },
+                                            onThemeMode = viewModel::setThemeMode,
+                                            onDynamicColor = viewModel::setDynamicColor,
+                                            onPalette = viewModel::setPalette,
+                                            onFontSize = viewModel::setFontSize,
+                                            onCursorShape = viewModel::setCursorShape,
+                                            onHaptics = viewModel::setHapticsEnabled,
+                                            onKeepScreenOn = viewModel::setKeepScreenOn,
+                                            onAlwaysShowQuickKeys = viewModel::setAlwaysShowQuickKeys,
+                                        )
+                                    }
+                                }
                             } else if (isExpanded) {
                                 // Adaptive landscape/tablet dual-pane workspace with collapsible sidebar
                                 val showSidebar = sidebarExpanded || activeController == null

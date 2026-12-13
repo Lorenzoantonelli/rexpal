@@ -259,7 +259,7 @@ fun HubScreen(
                                 onOpenSettings()
                             },
                         ) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings and About")
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                         }
                     },
                 )

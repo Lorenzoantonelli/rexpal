@@ -8,6 +8,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,11 +34,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,12 +71,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rexpal.BuildConfig
+import com.rexpal.R
 import com.rexpal.data.AppSettings
 import com.rexpal.data.CursorShape
 import com.rexpal.data.TailscaleDetector
@@ -94,6 +102,8 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.roundToInt
+
+private const val REXPAL_REPO_URL = "https://github.com/Lorenzoantonelli/rexpal"
 
 private data class DisclosureEntry(
     val name: String,
@@ -173,11 +183,12 @@ private val TerminalGestures = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsAboutScreen(
+fun SettingsScreen(
     settings: AppSettings,
     appIsDark: Boolean,
     tailscaleStatus: TailscaleStatus,
     onBack: () -> Unit,
+    onOpenAbout: () -> Unit,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
     onPalette: (String) -> Unit,
@@ -195,7 +206,6 @@ fun SettingsAboutScreen(
 
     var backProgress by remember { mutableFloatStateOf(0f) }
     var backFromLeft by remember { mutableStateOf(true) }
-    var viewingLicense by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val hazeState = rememberHazeState()
     val listState = rememberLazyListState()
@@ -230,7 +240,6 @@ fun SettingsAboutScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .modalBackdropBlur(active = viewingLicense != null)
             .graphicsLayer {
                 val p = backProgress.coerceIn(0f, 1f)
                 val scale = 1f - (p * 0.06f)
@@ -262,7 +271,7 @@ fun SettingsAboutScreen(
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                         }
                     },
-                    title = { Text("Settings & About") },
+                    title = { Text("Settings") },
                 )
                 HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
             }
@@ -326,7 +335,6 @@ fun SettingsAboutScreen(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    // Full-bleed LazyRow inside card so trailing palettes never clip mid-letter
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -423,7 +431,6 @@ fun SettingsAboutScreen(
                         steps = 14,
                     )
 
-                    // Live JetBrains Mono Nerd Font preview with crisp hairline border for light/dark parity
                     val previewShape = RoundedCornerShape(14.dp)
                     Surface(
                         shape = previewShape,
@@ -579,30 +586,234 @@ fun SettingsAboutScreen(
                 }
             }
 
-            // 5. About & Open-Source Disclosures
+            // 5. About drill-down entry
             item {
-                SettingsGroup(title = "About RexPal") {
-                    Text(
-                        text = "RexPal ${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Open-source native Android client for Superlogical Rex, released under the MIT License.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(Modifier.height(12.dp))
+                val cardShape = RoundedCornerShape(22.dp)
+                Surface(
+                    shape = cardShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .border(0.75.dp, frostedBorderColor(isDark), cardShape)
+                        .clickable {
+                            haptics.tap()
+                            onOpenAbout()
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "About RexPal",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME} · MIT License & acknowledgements",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open About",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
-                    Text(
-                        text = "Acknowledgements & Prior Art",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(10.dp))
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AboutScreen(
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalRexHaptics.current
+    val mono = LocalMonoFontFamily.current
+    val isDark = LocalAppIsDark.current
 
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    var backFromLeft by remember { mutableStateOf(true) }
+    var viewingLicense by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val hazeState = rememberHazeState()
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
+    }
+    val barStyle = rememberFrostedBarStyle(baseColor = MaterialTheme.colorScheme.background, isDark = isDark)
+    val dividerColor by animateColorAsState(
+        targetValue = if (isScrolled) frostedBorderColor(isDark) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "about_bar_divider",
+    )
+
+    PredictiveBackHandler(enabled = true) { flow: Flow<BackEventCompat> ->
+        try {
+            flow.collect { ev ->
+                backProgress = ev.progress
+                backFromLeft = ev.swipeEdge == BackEventCompat.EDGE_LEFT
+            }
+            haptics.confirm()
+            backProgress = 0f
+            onBack()
+        } catch (_: CancellationException) {
+            backProgress = 0f
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .modalBackdropBlur(active = viewingLicense != null)
+            .graphicsLayer {
+                val p = backProgress.coerceIn(0f, 1f)
+                val scale = 1f - (p * 0.06f)
+                scaleX = scale
+                scaleY = scale
+                translationX = (if (backFromLeft) 1f else -1f) * p * 44.dp.toPx()
+                shape = RoundedCornerShape((p * 24f).dp)
+                clip = p > 0.005f
+            },
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hazeBlur(input = HazeInput.Sources(hazeState), style = barStyle),
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                haptics.tap()
+                                onBack()
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings")
+                        }
+                    },
+                    title = { Text("About") },
+                )
+                HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
+            }
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(hazeState),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 12.dp,
+                bottom = innerPadding.calculateBottomPadding() + 32.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            // App identity hero card
+            item {
+                val heroShape = RoundedCornerShape(26.dp)
+                Surface(
+                    shape = heroShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, frostedBorderColor(isDark), heroShape),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF101724))
+                                    .border(1.dp, frostedBorderColor(isDark), RoundedCornerShape(18.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                                    contentDescription = "RexPal app icon",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "RexPal",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Version ${BuildConfig.VERSION_NAME} · MIT License",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = "An independent, open-source native Android client for Superlogical Rex, built with Jetpack Compose and libghostty-vt.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.tap()
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REXPAL_REPO_URL)))
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Source on GitHub")
+                        }
+                    }
+                }
+            }
+
+            // Acknowledgements & Prior Art
+            item {
+                SettingsGroup(title = "Acknowledgements & Prior Art") {
                     OpenSourceDisclosures.forEachIndexed { idx, item ->
                         if (idx > 0) {
                             Spacer(Modifier.height(10.dp))
