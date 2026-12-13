@@ -1,4 +1,4 @@
-# RexPal
+# <img src="docs/icon.png" alt="RexPal app icon" width="40" height="40" align="absmiddle"> RexPal
 
 An open-source, native Android client for [Superlogical Rex](https://www.superlogical.com/rex), built with **Jetpack Compose (Material Design 3)**, **libghostty-vt**, and bundled **JetBrains Mono Nerd Font**.
 

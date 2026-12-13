@@ -125,6 +125,7 @@ fun HubScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
@@ -169,7 +170,7 @@ fun HubScreen(
             )
         },
         floatingActionButton = {
-            if (isCompact) {
+            if (isCompact && snapshots.isNotEmpty()) {
                 val firstConnected = snapshots.firstOrNull { it.connectionState is ConnectionState.Connected }
                 ExtendedFloatingActionButton(
                     onClick = {
