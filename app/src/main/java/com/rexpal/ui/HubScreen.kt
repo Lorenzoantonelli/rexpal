@@ -421,6 +421,8 @@ private fun TailscalePill(
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = fg,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

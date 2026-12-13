@@ -9,14 +9,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -32,7 +36,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -107,6 +114,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                             val isExpanded = maxWidth >= 840.dp
+                            var sidebarExpanded by rememberSaveable { mutableStateOf(true) }
 
                             if (screen == AppScreen.SETTINGS) {
                                 SettingsAboutScreen(
@@ -123,32 +131,46 @@ class MainActivity : ComponentActivity() {
                                     onKeepScreenOn = viewModel::setKeepScreenOn,
                                 )
                             } else if (isExpanded) {
-                                // Adaptive tablet/foldable dual-pane workspace
-                                Row(modifier = Modifier.fillMaxSize()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(340.dp)
-                                            .fillMaxHeight()
-                                            .statusBarsPadding()
-                                            .navigationBarsPadding(),
+                                // Adaptive landscape/tablet dual-pane workspace with collapsible sidebar
+                                val showSidebar = sidebarExpanded || activeController == null
+                                val sidebarWidth = if (maxWidth >= 1000.dp) 340.dp else 312.dp
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .displayCutoutPadding(),
+                                ) {
+                                    AnimatedVisibility(
+                                        visible = showSidebar,
+                                        enter = expandHorizontally(tween(200)) + fadeIn(tween(160)),
+                                        exit = shrinkHorizontally(tween(180)) + fadeOut(tween(140)),
                                     ) {
-                                        HubScreen(
-                                            snapshots = snapshots,
-                                            tailscaleStatus = tailscaleStatus,
-                                            activeTarget = activeTarget,
-                                            isCompact = false,
-                                            onOpenPane = viewModel::openPane,
-                                            onSaveHost = viewModel::saveHost,
-                                            onDeleteHost = viewModel::deleteHost,
-                                            onRetryHost = viewModel::retryHost,
-                                            onCreateSession = viewModel::createSessionAndOpen,
-                                            onRenameSession = viewModel::renameSession,
-                                            onDestroySession = viewModel::destroySession,
-                                            onCreateWindow = viewModel::createWindowAndOpen,
-                                            onOpenSettings = viewModel::navigateToSettings,
-                                        )
+                                        Row(modifier = Modifier.fillMaxHeight()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(sidebarWidth)
+                                                    .fillMaxHeight()
+                                                    .statusBarsPadding()
+                                                    .navigationBarsPadding(),
+                                            ) {
+                                                HubScreen(
+                                                    snapshots = snapshots,
+                                                    tailscaleStatus = tailscaleStatus,
+                                                    activeTarget = activeTarget,
+                                                    isCompact = false,
+                                                    onOpenPane = viewModel::openPane,
+                                                    onSaveHost = viewModel::saveHost,
+                                                    onDeleteHost = viewModel::deleteHost,
+                                                    onRetryHost = viewModel::retryHost,
+                                                    onCreateSession = viewModel::createSessionAndOpen,
+                                                    onRenameSession = viewModel::renameSession,
+                                                    onDestroySession = viewModel::destroySession,
+                                                    onCreateWindow = viewModel::createWindowAndOpen,
+                                                    onOpenSettings = viewModel::navigateToSettings,
+                                                )
+                                            }
+                                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        }
                                     }
-                                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -172,6 +194,8 @@ class MainActivity : ComponentActivity() {
                                                 uploadProgress = uploadProgress,
                                                 showBackButton = false,
                                                 enablePredictiveBack = false,
+                                                isSidebarExpanded = showSidebar,
+                                                onToggleSidebar = { sidebarExpanded = !sidebarExpanded },
                                                 onBack = { viewModel.navigateToHub() },
                                                 onSelectPane = { wid, bid ->
                                                     viewModel.openPane(target.hostId, target.sessionId, wid, bid)

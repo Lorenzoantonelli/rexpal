@@ -27,6 +27,7 @@ class TerminalController(
     initialPalette: TerminalPalette,
     initialCols: Int = 80,
     initialRows: Int = 24,
+    private val onPaneClosedRemotely: ((sessionId: String, blockId: String) -> Unit)? = null,
 ) : TerminalStreamSink {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val closed = AtomicBoolean(false)
@@ -61,8 +62,17 @@ class TerminalController(
     )
     val streamState: StateFlow<StreamState> = stream.state
 
+    private val remoteCloseNotified = AtomicBoolean(false)
+
     init {
         applyPalette(initialPalette, pushToServer = false)
+        scope.launch {
+            streamState.collect { st ->
+                if (st is StreamState.PaneClosed && remoteCloseNotified.compareAndSet(false, true)) {
+                    onPaneClosedRemotely?.invoke(sessionId, blockId)
+                }
+            }
+        }
         scope.launch {
             runCatching { control.attachSession(sessionId) }
             claimOwnershipSuspend()
@@ -273,7 +283,11 @@ class TerminalController(
                 }
             }
             is TerminalApcEvent.Theme -> Unit
-            is TerminalApcEvent.ChildExited -> Unit
+            is TerminalApcEvent.ChildExited -> {
+                if (remoteCloseNotified.compareAndSet(false, true)) {
+                    onPaneClosedRemotely?.invoke(sessionId, blockId)
+                }
+            }
         }
     }
 

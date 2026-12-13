@@ -266,20 +266,61 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun syncActiveWindowControllers(target: ActiveTerminalTarget, zoomedBlockId: String?) {
         val client = clients[target.hostId] ?: return
+        val snapshot = hostSnapshots.value.firstOrNull { it.host.id == target.hostId }
+
+        // If the host is connected, reconcile against live server state so exited panes/tabs/sessions close automatically.
+        if (snapshot?.connectionState is ConnectionState.Connected) {
+            val session = snapshot.sessions.firstOrNull { it.sessionId == target.sessionId }
+            if (session == null) {
+                closeActiveTerminal()
+                return
+            }
+            val window = session.windows.firstOrNull { it.windowId == target.windowId }
+            if (window == null) {
+                val fallbackWin = session.windows.firstOrNull()
+                val fallbackPane = fallbackWin?.primaryPane
+                if (fallbackWin != null && fallbackPane != null) {
+                    openPane(target.hostId, session.sessionId, fallbackWin.windowId, fallbackPane.blockId)
+                } else {
+                    closeActiveTerminal()
+                }
+                return
+            }
+            if (window.panes.none { it.blockId == target.blockId }) {
+                val survivor = window.primaryPane ?: window.panes.firstOrNull()
+                if (survivor != null) {
+                    if (_zoomedBlockId.value == target.blockId) {
+                        _zoomedBlockId.value = null
+                    }
+                    _activeTarget.value = target.copy(blockId = survivor.blockId)
+                    // The StateFlow update re-triggers syncActiveWindowControllers cleanly.
+                    return
+                } else {
+                    val otherWin = session.windows.firstOrNull { it.windowId != window.windowId }
+                    val otherPane = otherWin?.primaryPane
+                    if (otherWin != null && otherPane != null) {
+                        openPane(target.hostId, session.sessionId, otherWin.windowId, otherPane.blockId)
+                    } else {
+                        closeActiveTerminal()
+                    }
+                    return
+                }
+            }
+        }
+
         val window = findWindow(target.hostId, target.sessionId, target.windowId)
         val tiledPanes = window?.panes?.filterNot { it.isFloating }?.take(6).orEmpty()
 
-        // Auto-unzoom if window dropped to a single pane
-        if (zoomedBlockId != null && tiledPanes.size <= 1) {
+        // Auto-unzoom if window dropped to a single pane or zoomed pane disappeared
+        if (zoomedBlockId != null && (tiledPanes.size <= 1 || tiledPanes.none { it.blockId == zoomedBlockId })) {
             _zoomedBlockId.value = null
         }
 
-        val desiredIds = buildList {
-            if (tiledPanes.isNotEmpty()) {
-                for (p in tiledPanes) add(p.blockId)
-            }
-            if (target.blockId !in this) add(target.blockId)
-        }.toSet()
+        val desiredIds = if (tiledPanes.isNotEmpty()) {
+            tiledPanes.map { it.blockId }.toSet()
+        } else {
+            setOf(target.blockId)
+        }
 
         val current = _paneControllers.value.toMutableMap()
         var changed = false
@@ -301,6 +342,9 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
                     sessionId = target.sessionId,
                     blockId = bid,
                     initialPalette = palette,
+                    onPaneClosedRemotely = { sid, closedBlockId ->
+                        handleRemotePaneExit(target.hostId, sid, closedBlockId)
+                    },
                 )
                 changed = true
             }
@@ -310,6 +354,18 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             _paneControllers.value = current
         }
         _activeController.value = current[target.blockId] ?: current.values.firstOrNull()
+    }
+
+    private fun handleRemotePaneExit(hostId: String, sessionId: String, blockId: String) {
+        val client = clients[hostId] ?: return
+        viewModelScope.launch {
+            // Refresh immediately; if the shell exited and Rex still retains the exited block, close it cleanly.
+            val refreshed = runCatching { client.refreshSessionView(sessionId) }.getOrNull()
+            val stillPresent = refreshed?.windows?.any { w -> w.panes.any { it.blockId == blockId } } == true
+            if (stillPresent) {
+                runCatching { client.closePane(sessionId, blockId) }
+            }
+        }
     }
 
     private fun closeAllPaneControllers() {
@@ -345,9 +401,9 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             runCatching { client.createSession(label) }
                 .onSuccess { session ->
-                    val win = session.windows.firstOrNull()
+                    val win = session?.windows?.firstOrNull()
                     val pane = win?.primaryPane
-                    if (win != null && pane != null) {
+                    if (session != null && win != null && pane != null) {
                         openPane(hostId, session.sessionId, win.windowId, pane.blockId)
                     }
                 }
@@ -381,7 +437,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             runCatching {
                 val winId = client.createWindow(sessionId)
-                val session = client.refreshSessionView(sessionId)
+                val session = client.refreshSessionView(sessionId) ?: return@runCatching
                 val win = session.windows.firstOrNull { it.windowId == winId } ?: session.windows.lastOrNull()
                 val pane = win?.primaryPane
                 if (win != null && pane != null) {

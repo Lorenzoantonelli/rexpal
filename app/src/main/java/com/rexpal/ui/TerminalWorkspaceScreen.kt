@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Share
@@ -139,6 +141,8 @@ fun TerminalWorkspaceScreen(
     uploadProgress: UploadProgress?,
     showBackButton: Boolean,
     enablePredictiveBack: Boolean,
+    isSidebarExpanded: Boolean = false,
+    onToggleSidebar: (() -> Unit)? = null,
     onBack: () -> Unit,
     onSelectPane: (windowId: String, blockId: String) -> Unit,
     onFocusPane: (blockId: String) -> Unit,
@@ -284,6 +288,24 @@ fun TerminalWorkspaceScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back to Hub",
+                            tint = chromeOnSurface,
+                        )
+                    }
+                } else if (onToggleSidebar != null) {
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            onToggleSidebar()
+                        },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isSidebarExpanded) {
+                                Icons.AutoMirrored.Rounded.MenuOpen
+                            } else {
+                                Icons.Rounded.Menu
+                            },
+                            contentDescription = if (isSidebarExpanded) "Collapse sidebar" else "Show sidebar",
                             tint = chromeOnSurface,
                         )
                     }

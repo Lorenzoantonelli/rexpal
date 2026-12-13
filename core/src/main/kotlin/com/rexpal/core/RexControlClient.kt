@@ -460,9 +460,25 @@ class RexControlClient(
         }
     }
 
-    suspend fun refreshSessionView(sessionId: String): SessionInfo {
-        val payload = call("session.view", JSONObject().put("session_id", sessionId))
+    suspend fun refreshSessionView(sessionId: String): SessionInfo? {
+        val payload = try {
+            call("session.view", JSONObject().put("session_id", sessionId))
+        } catch (e: RexRpcException) {
+            if (e.code == "session_not_found" || e.code == "not_found" || e.status == 404) {
+                sessionMap.remove(sessionId)
+                attachedSessions.remove(sessionId)
+                publishSessions()
+                return null
+            }
+            throw e
+        }
         val parsed = parseSessionView(sessionId, payload)
+        if (parsed.windows.isEmpty()) {
+            sessionMap.remove(sessionId)
+            attachedSessions.remove(sessionId)
+            publishSessions()
+            return null
+        }
         sessionMap[sessionId] = parsed
         publishSessions()
 
@@ -540,7 +556,7 @@ class RexControlClient(
         runCatching { call("session.detach", JSONObject().put("session_id", sessionId)) }
     }
 
-    suspend fun createSession(label: String? = null): SessionInfo {
+    suspend fun createSession(label: String? = null): SessionInfo? {
         val payload = JSONObject().put(
             "initial_windows",
             JSONArray().put(
