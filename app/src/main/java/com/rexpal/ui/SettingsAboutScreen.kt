@@ -173,8 +173,11 @@ private data class GestureGuideRow(
 )
 
 private val TerminalGestures = listOf(
+    GestureGuideRow("Swipe right anywhere", "Return to Hub with a card transition"),
+    GestureGuideRow("Scroll up terminal output", "Automatically dismisses the keyboard while reading"),
     GestureGuideRow("2-finger swipe right / down", "Split the active pane side-by-side or below"),
     GestureGuideRow("Double-tap a split pane", "Zoom pane full screen or restore all splits"),
+    GestureGuideRow("Tap corner × twice on a split", "Quickly close a split pane without opening a menu"),
     GestureGuideRow("Pinch in / out", "Resize terminal font live (9–24 sp)"),
     GestureGuideRow("Pull down top header pill", "Open tabs, split, and session actions"),
     GestureGuideRow("Tap / double-tap / hold CTRL", "One-shot · lock · open Ctrl chord strip"),
@@ -187,6 +190,7 @@ fun SettingsScreen(
     settings: AppSettings,
     appIsDark: Boolean,
     tailscaleStatus: TailscaleStatus,
+    swipeBackState: SwipeBackState? = null,
     onBack: () -> Unit,
     onOpenAbout: () -> Unit,
     onThemeMode: (ThemeMode) -> Unit,
@@ -224,12 +228,15 @@ fun SettingsScreen(
             flow.collect { ev ->
                 backProgress = ev.progress
                 backFromLeft = ev.swipeEdge == BackEventCompat.EDGE_LEFT
+                swipeBackState?.predictiveBackProgress = ev.progress
             }
             haptics.confirm()
             backProgress = 0f
+            swipeBackState?.predictiveBackProgress = 0f
             onBack()
         } catch (_: CancellationException) {
             backProgress = 0f
+            swipeBackState?.predictiveBackProgress = 0f
         }
     }
 
@@ -265,7 +272,11 @@ fun SettingsScreen(
                         IconButton(
                             onClick = {
                                 haptics.tap()
-                                onBack()
+                                if (swipeBackState != null) {
+                                    swipeBackState.dismiss()
+                                } else {
+                                    onBack()
+                                }
                             },
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -650,6 +661,7 @@ fun SettingsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
+    swipeBackState: SwipeBackState? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -678,12 +690,15 @@ fun AboutScreen(
             flow.collect { ev ->
                 backProgress = ev.progress
                 backFromLeft = ev.swipeEdge == BackEventCompat.EDGE_LEFT
+                swipeBackState?.predictiveBackProgress = ev.progress
             }
             haptics.confirm()
             backProgress = 0f
+            swipeBackState?.predictiveBackProgress = 0f
             onBack()
         } catch (_: CancellationException) {
             backProgress = 0f
+            swipeBackState?.predictiveBackProgress = 0f
         }
     }
 
@@ -716,7 +731,11 @@ fun AboutScreen(
                         IconButton(
                             onClick = {
                                 haptics.tap()
-                                onBack()
+                                if (swipeBackState != null) {
+                                    swipeBackState.dismiss()
+                                } else {
+                                    onBack()
+                                }
                             },
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings")

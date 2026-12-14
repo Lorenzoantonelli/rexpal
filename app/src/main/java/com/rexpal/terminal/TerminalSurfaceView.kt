@@ -11,12 +11,16 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.rexpal.core.SplitDirection
 import com.rexpal.data.CursorShape
 import com.rexpal.haptics.RexHaptics
@@ -62,11 +66,26 @@ class TerminalSurfaceView(context: Context) : View(context) {
         SPLIT_SWIPE,
     }
 
+    private enum class SingleFingerMode {
+        UNDECIDED,
+        TERMINAL,
+        SWIPE_BACK,
+    }
+
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var selection: TextSelection? = null
     private var isDraggingSelection = false
     private var scrollAccumY = 0f
+    private var upwardScrollDragPx = 0f
+    private var dismissedImeThisGesture = false
     private var wasScrolledBack = false
     private var twoFingerMode = TwoFingerMode.NONE
+    private var singleFingerMode = SingleFingerMode.UNDECIDED
+    private var hadMultiTouchThisGesture = false
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var swipeStartRawX = 0f
+    private var swipeVelocityTracker: VelocityTracker? = null
     private var twoFingerStartX = 0f
     private var twoFingerStartY = 0f
     private var twoFingerStartSpan = 0f
@@ -75,6 +94,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     var canZoom: Boolean = false
     var isActivePane: Boolean = true
+    var canSwipeBack: Boolean = false
 
     private val scroller = OverScroller(context)
     private var lastFlingY = 0
@@ -92,6 +112,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onSplitGestureCommit: ((SplitDirection) -> Unit)? = null
     var onLinkLongPressed: ((url: String) -> Unit)? = null
     var onSelectionChanged: ((String?) -> Unit)? = null
+    var onTouchInteraction: (() -> Unit)? = null
+    var onSwipeBackDrag: ((Float) -> Unit)? = null
+    var onSwipeBackEnd: ((Float) -> Unit)? = null
+    var onSwipeBackCancel: (() -> Unit)? = null
     var hyperlinkLookup: ((col: Int, row: Int) -> String?)? = null
     var kittyBitmapLookup: ((imageId: Int) -> android.graphics.Bitmap?)? = null
     var modifierConsumer: (() -> Pair<Boolean, Boolean>)? = null
@@ -147,6 +171,21 @@ class TerminalSurfaceView(context: Context) : View(context) {
         requestFocus()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    fun isKeyboardVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    fun hideKeyboard() {
+        clearFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(windowToken, 0)
+    }
+
+    override fun onDetachedFromWindow() {
+        swipeVelocityTracker?.recycle()
+        swipeVelocityTracker = null
+        super.onDetachedFromWindow()
     }
 
     private fun measureFontMetrics() {
@@ -247,6 +286,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean {
                 if (!scroller.isFinished) scroller.forceFinished(true)
+                upwardScrollDragPx = 0f
+                dismissedImeThisGesture = false
+                onTouchInteraction?.invoke()
                 if (!isActivePane) {
                     haptics?.tick()
                     onPaneFocused?.invoke()
@@ -293,6 +335,14 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 distanceY: Float,
             ): Boolean {
                 if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || isDraggingSelection) return false
+                // Finger dragging down (distanceY < 0) scrolls up into earlier output: dismiss keyboard like chat apps.
+                if (distanceY < 0f && abs(distanceY) > abs(distanceX)) {
+                    upwardScrollDragPx += -distanceY
+                    if (!dismissedImeThisGesture && upwardScrollDragPx >= dp(20f) && isKeyboardVisible()) {
+                        dismissedImeThisGesture = true
+                        hideKeyboard()
+                    }
+                }
                 scrollAccumY += distanceY
                 val lines = (scrollAccumY / cellHeight).toInt()
                 if (lines != 0) {
@@ -344,8 +394,37 @@ class TerminalSurfaceView(context: Context) : View(context) {
         }
     }
 
+    private fun addRawMovement(tracker: VelocityTracker, event: MotionEvent) {
+        // Track screen-space coordinates so card translation never distorts swipe velocity.
+        val copy = MotionEvent.obtain(event)
+        copy.setLocation(event.rawX, event.rawY)
+        tracker.addMovement(copy)
+        copy.recycle()
+    }
+
+    private fun cancelActiveSwipeBack() {
+        if (singleFingerMode == SingleFingerMode.SWIPE_BACK) {
+            singleFingerMode = SingleFingerMode.TERMINAL
+            swipeVelocityTracker?.recycle()
+            swipeVelocityTracker = null
+            onSwipeBackCancel?.invoke()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            singleFingerMode = SingleFingerMode.UNDECIDED
+            hadMultiTouchThisGesture = false
+            downRawX = event.rawX
+            downRawY = event.rawY
+            swipeVelocityTracker?.recycle()
+            swipeVelocityTracker = null
+        }
+
         if (event.pointerCount >= 2) {
+            hadMultiTouchThisGesture = true
+            cancelActiveSwipeBack()
+            singleFingerMode = SingleFingerMode.TERMINAL
             val midX = (event.getX(0) + event.getX(1)) / 2f
             val midY = (event.getY(0) + event.getY(1)) / 2f
             val span = hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
@@ -423,6 +502,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         scaleDetector.onTouchEvent(event)
 
         if (isDraggingSelection) {
+            singleFingerMode = SingleFingerMode.TERMINAL
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
                     val (col, row) = pixelToCell(event.x, event.y)
@@ -441,6 +521,57 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     isDraggingSelection = false
                     notifySelectionText()
                     return true
+                }
+            }
+        }
+
+        if (!hadMultiTouchThisGesture && twoFingerMode == TwoFingerMode.NONE) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (singleFingerMode == SingleFingerMode.UNDECIDED) {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (hypot(dx, dy) > touchSlopPx) {
+                            if (canSwipeBack && dx > 0f && dx > abs(dy) * 1.5f) {
+                                singleFingerMode = SingleFingerMode.SWIPE_BACK
+                                swipeStartRawX = event.rawX
+                                swipeVelocityTracker = VelocityTracker.obtain().also { addRawMovement(it, event) }
+                                val cancelEv = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                gestureDetector.onTouchEvent(cancelEv)
+                                cancelEv.recycle()
+                                onTouchInteraction?.invoke()
+                                onSwipeBackDrag?.invoke(0f)
+                                return true
+                            } else {
+                                singleFingerMode = SingleFingerMode.TERMINAL
+                            }
+                        }
+                    }
+                    if (singleFingerMode == SingleFingerMode.SWIPE_BACK) {
+                        swipeVelocityTracker?.let { addRawMovement(it, event) }
+                        onSwipeBackDrag?.invoke((event.rawX - swipeStartRawX).coerceAtLeast(0f))
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (singleFingerMode == SingleFingerMode.SWIPE_BACK) {
+                        singleFingerMode = SingleFingerMode.UNDECIDED
+                        val tracker = swipeVelocityTracker
+                        swipeVelocityTracker = null
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            tracker?.let {
+                                addRawMovement(it, event)
+                                it.computeCurrentVelocity(1000)
+                            }
+                            val vx = tracker?.xVelocity ?: 0f
+                            tracker?.recycle()
+                            onSwipeBackEnd?.invoke(vx)
+                        } else {
+                            tracker?.recycle()
+                            onSwipeBackCancel?.invoke()
+                        }
+                        return true
+                    }
                 }
             }
         }

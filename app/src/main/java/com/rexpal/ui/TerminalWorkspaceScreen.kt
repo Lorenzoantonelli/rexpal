@@ -7,12 +7,14 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -24,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,8 +43,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -107,6 +112,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -162,6 +169,7 @@ fun TerminalWorkspaceScreen(
     uploadProgress: UploadProgress?,
     showBackButton: Boolean,
     enablePredictiveBack: Boolean,
+    swipeBackState: SwipeBackState? = null,
     alwaysShowQuickKeys: Boolean = false,
     isSidebarExpanded: Boolean = false,
     onToggleSidebar: (() -> Unit)? = null,
@@ -178,6 +186,8 @@ fun TerminalWorkspaceScreen(
     onCopiedToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val config = LocalConfiguration.current
     val haptics = LocalRexHaptics.current
     val statusColors = LocalRexStatusColors.current
@@ -197,9 +207,17 @@ fun TerminalWorkspaceScreen(
     var showCtrlChords by remember { mutableStateOf(false) }
     var showWorkspaceSheet by remember { mutableStateOf(false) }
     var confirmClosePane by remember { mutableStateOf(false) }
+    var armedCloseBlockId by remember { mutableStateOf<String?>(null) }
     var longPressedUrl by remember { mutableStateOf<String?>(null) }
     var selectedText by remember { mutableStateOf<String?>(null) }
     var activeSurfaceRef by remember { mutableStateOf<TerminalSurfaceView?>(null) }
+
+    fun dismissKeyboard() {
+        activeSurfaceRef?.hideKeyboard()
+        keyboardController?.hide()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+    }
 
     // Live gesture overlays: font zoom HUD & 2-finger split preview
     var showZoomHud by remember { mutableStateOf(false) }
@@ -215,13 +233,24 @@ fun TerminalWorkspaceScreen(
                 progressFlow.collect { ev ->
                     backProgress = ev.progress
                     backFromLeft = ev.swipeEdge == BackEventCompat.EDGE_LEFT
+                    swipeBackState?.predictiveBackProgress = ev.progress
                 }
+                dismissKeyboard()
                 haptics.confirm()
                 backProgress = 0f
+                swipeBackState?.predictiveBackProgress = 0f
                 onBack()
             } catch (_: CancellationException) {
                 backProgress = 0f
+                swipeBackState?.predictiveBackProgress = 0f
             }
+        }
+    }
+
+    LaunchedEffect(armedCloseBlockId) {
+        if (armedCloseBlockId != null) {
+            delay(3_000)
+            armedCloseBlockId = null
         }
     }
 
@@ -258,6 +287,11 @@ fun TerminalWorkspaceScreen(
     val isZoomed = hasSplits && zoomedBlockId != null
     val activePane = tiledPanes.firstOrNull { it.blockId == activeBlockId } ?: window?.panes?.firstOrNull { it.blockId == activeBlockId }
     val activePaneIndex = tiledPanes.indexOfFirst { it.blockId == activeBlockId }.coerceAtLeast(0)
+    val canSwipeBack = swipeBackState != null && !hasOpenModal
+
+    LaunchedEffect(hasSplits, isZoomed) {
+        if (!hasSplits || isZoomed) armedCloseBlockId = null
+    }
 
     fun consumeModifiers(): Pair<Boolean, Boolean> {
         val c = ctrlState != ModifierState.OFF
@@ -311,8 +345,13 @@ fun TerminalWorkspaceScreen(
                 if (showBackButton) {
                     IconButton(
                         onClick = {
+                            dismissKeyboard()
                             haptics.tap()
-                            onBack()
+                            if (swipeBackState != null) {
+                                swipeBackState.dismiss()
+                            } else {
+                                onBack()
+                            }
                         },
                         modifier = Modifier.size(48.dp),
                     ) {
@@ -557,9 +596,14 @@ fun TerminalWorkspaceScreen(
                             cursorShape = cursorShape,
                             isFocused = true,
                             canZoom = hasSplits,
+                            canSwipeBack = canSwipeBack,
                             showFocusChrome = false,
                             splitPreviewDir = splitPreview?.takeIf { it.first == targetId }?.second,
                             onSurfaceAttached = { activeSurfaceRef = it },
+                            onTouchInteraction = { armedCloseBlockId = null },
+                            onSwipeBackDrag = { swipeBackState?.dragTo(it) },
+                            onSwipeBackEnd = { swipeBackState?.endDrag(it) },
+                            onSwipeBackCancel = { swipeBackState?.cancelDrag() },
                             onFocused = { onFocusPane(targetId) },
                             onDoubleTapZoom = { onToggleZoom(targetId) },
                             onSplitPreview = { dir ->
@@ -594,6 +638,7 @@ fun TerminalWorkspaceScreen(
                         val h = (totalH * r.h - gap).coerceAtLeast(64.dp)
 
                         key(pane.blockId) {
+                            val isArmedClose = armedCloseBlockId == pane.blockId
                             TerminalPaneTile(
                                 controller = paneCtrl,
                                 palette = palette,
@@ -601,11 +646,16 @@ fun TerminalWorkspaceScreen(
                                 cursorShape = cursorShape,
                                 isFocused = isFocusedPane,
                                 canZoom = true,
+                                canSwipeBack = canSwipeBack,
                                 showFocusChrome = true,
                                 splitPreviewDir = splitPreview?.takeIf { it.first == pane.blockId }?.second,
                                 onSurfaceAttached = { view ->
                                     if (isFocusedPane) activeSurfaceRef = view
                                 },
+                                onTouchInteraction = { armedCloseBlockId = null },
+                                onSwipeBackDrag = { swipeBackState?.dragTo(it) },
+                                onSwipeBackEnd = { swipeBackState?.endDrag(it) },
+                                onSwipeBackCancel = { swipeBackState?.cancelDrag() },
                                 onFocused = { onFocusPane(pane.blockId) },
                                 onDoubleTapZoom = { onToggleZoom(pane.blockId) },
                                 onSplitPreview = { dir ->
@@ -622,6 +672,28 @@ fun TerminalWorkspaceScreen(
                                 onLinkLongPressed = { url -> longPressedUrl = url },
                                 onSelectionChanged = { txt -> selectedText = txt },
                                 consumeModifiers = { consumeModifiers() },
+                                closeOverlay = {
+                                    SplitCloseChip(
+                                        paneTitle = pane.displayTitle,
+                                        isFocusedPane = isFocusedPane,
+                                        isArmed = isArmedClose,
+                                        chromeSurface = chromeSurface,
+                                        chromeOnSurface = chromeOnSurface,
+                                        chromeMuted = chromeMuted,
+                                        chromeHairline = chromeHairline,
+                                        onTap = {
+                                            if (isArmedClose) {
+                                                haptics.confirm()
+                                                armedCloseBlockId = null
+                                                onClosePane(pane.blockId)
+                                            } else {
+                                                haptics.tick()
+                                                armedCloseBlockId = pane.blockId
+                                            }
+                                        },
+                                        modifier = Modifier.align(Alignment.TopEnd),
+                                    )
+                                },
                                 modifier = Modifier
                                     .offset(x = x, y = y)
                                     .size(width = w, height = h),
@@ -1047,9 +1119,14 @@ private fun TerminalPaneTile(
     cursorShape: CursorShape,
     isFocused: Boolean,
     canZoom: Boolean,
+    canSwipeBack: Boolean,
     showFocusChrome: Boolean,
     splitPreviewDir: SplitDirection?,
     onSurfaceAttached: (TerminalSurfaceView) -> Unit,
+    onTouchInteraction: () -> Unit,
+    onSwipeBackDrag: (Float) -> Unit,
+    onSwipeBackEnd: (Float) -> Unit,
+    onSwipeBackCancel: () -> Unit,
     onFocused: () -> Unit,
     onDoubleTapZoom: () -> Unit,
     onSplitPreview: (SplitDirection?) -> Unit,
@@ -1059,6 +1136,7 @@ private fun TerminalPaneTile(
     onSelectionChanged: (String?) -> Unit,
     consumeModifiers: () -> Pair<Boolean, Boolean>,
     modifier: Modifier = Modifier,
+    closeOverlay: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
 ) {
     val haptics = LocalRexHaptics.current
     val frame by controller.frame.collectAsState()
@@ -1091,6 +1169,7 @@ private fun TerminalPaneTile(
                     view.attachHaptics(haptics)
                     view.canZoom = canZoom
                     view.isActivePane = isFocused
+                    view.canSwipeBack = canSwipeBack
                     view.updateStyle(palette, fontSizeSp, cursorShape)
                     view.onSendText = { controller.sendInput(it) }
                     view.onGridMeasured = { c, r, cw, ch -> controller.onViewportMeasured(c, r, cw, ch) }
@@ -1106,6 +1185,10 @@ private fun TerminalPaneTile(
                     view.onSplitGestureCommit = onSplitCommit
                     view.onLinkLongPressed = onLinkLongPressed
                     view.onSelectionChanged = onSelectionChanged
+                    view.onTouchInteraction = onTouchInteraction
+                    view.onSwipeBackDrag = onSwipeBackDrag
+                    view.onSwipeBackEnd = onSwipeBackEnd
+                    view.onSwipeBackCancel = onSwipeBackCancel
                     view.hyperlinkLookup = { col, row -> controller.hyperlinkAt(col, row) }
                     view.kittyBitmapLookup = { id -> controller.getOrLoadKittyBitmap(id) }
                     view.modifierConsumer = consumeModifiers
@@ -1116,6 +1199,7 @@ private fun TerminalPaneTile(
                 view.attachHaptics(haptics)
                 view.canZoom = canZoom
                 view.isActivePane = isFocused
+                view.canSwipeBack = canSwipeBack
                 view.updateStyle(palette, fontSizeSp, cursorShape)
                 view.updateFrame(frame)
                 view.onSendText = { controller.sendInput(it) }
@@ -1130,6 +1214,10 @@ private fun TerminalPaneTile(
                 view.onDoubleTapZoom = onDoubleTapZoom
                 view.onSplitGesturePreview = onSplitPreview
                 view.onSplitGestureCommit = onSplitCommit
+                view.onTouchInteraction = onTouchInteraction
+                view.onSwipeBackDrag = onSwipeBackDrag
+                view.onSwipeBackEnd = onSwipeBackEnd
+                view.onSwipeBackCancel = onSwipeBackCancel
                 view.hyperlinkLookup = { col, row -> controller.hyperlinkAt(col, row) }
                 view.kittyBitmapLookup = { id -> controller.getOrLoadKittyBitmap(id) }
                 view.modifierConsumer = consumeModifiers
@@ -1137,12 +1225,110 @@ private fun TerminalPaneTile(
             modifier = Modifier.fillMaxSize(),
         )
 
+        closeOverlay?.invoke(this)
+
         // Live translucent preview overlay while 2-finger swiping right/down to split
         if (splitPreviewDir != null) {
             SplitGesturePreviewOverlay(
                 direction = splitPreviewDir,
                 accent = primary,
             )
+        }
+    }
+}
+
+@Composable
+private fun SplitCloseChip(
+    paneTitle: String,
+    isFocusedPane: Boolean,
+    isArmed: Boolean,
+    chromeSurface: Color,
+    chromeOnSurface: Color,
+    chromeMuted: Color,
+    chromeHairline: Color,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (isArmed) {
+            MaterialTheme.colorScheme.error
+        } else {
+            chromeSurface.copy(alpha = if (isFocusedPane) 0.84f else 0.72f)
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "split_close_bg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isArmed) {
+            MaterialTheme.colorScheme.onError
+        } else if (isFocusedPane) {
+            chromeOnSurface
+        } else {
+            chromeMuted
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "split_close_fg",
+    )
+    val borderColor = if (isArmed) Color.Transparent else chromeHairline
+    val pillShape = RoundedCornerShape(999.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+
+    // 48dp TopEnd-anchored hit area so the pill expands strictly leftward with zero jump when armed.
+    Box(
+        contentAlignment = Alignment.TopEnd,
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onTap,
+            )
+            .semantics {
+                contentDescription = if (isArmed) {
+                    "Confirm close split $paneTitle"
+                } else {
+                    "Close split $paneTitle"
+                }
+            }
+            .padding(top = 8.dp, end = 8.dp),
+    ) {
+        Surface(
+            shape = pillShape,
+            color = containerColor,
+            shadowElevation = if (isArmed) 4.dp else 0.dp,
+            modifier = Modifier
+                .height(26.dp)
+                .widthIn(min = 26.dp)
+                .border(0.75.dp, borderColor, pillShape)
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                ),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = if (isArmed) 9.dp else 6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(14.dp),
+                )
+                if (isArmed) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Close",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
