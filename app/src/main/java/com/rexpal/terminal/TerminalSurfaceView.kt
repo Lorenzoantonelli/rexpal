@@ -134,19 +134,29 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     fun updateStyle(newPalette: TerminalPalette, newFontSizeSp: Float, newCursorShape: CursorShape) {
         var needsMeasure = false
+        var changed = false
         if (abs(newFontSizeSp - fontSizeSp) > 0.05f) {
             fontSizeSp = newFontSizeSp.coerceIn(9f, 24f)
             lastHapticFontStep = fontSizeSp.roundToInt()
             measureFontMetrics()
             needsMeasure = true
+            changed = true
         }
-        palette = newPalette
-        cursorShape = newCursorShape
-        selectionPaint.color = newPalette.selectionBg
+        if (palette != newPalette) {
+            palette = newPalette
+            selectionPaint.color = newPalette.selectionBg
+            changed = true
+        }
+        if (cursorShape != newCursorShape) {
+            cursorShape = newCursorShape
+            changed = true
+        }
         if (needsMeasure && width > 0 && height > 0) {
             reportGridSize()
         }
-        invalidate()
+        if (changed) {
+            invalidate()
+        }
     }
 
     fun updateFrame(newFrame: TerminalFrame?) {

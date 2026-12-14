@@ -64,6 +64,11 @@ class MainActivity : ComponentActivity() {
         imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshTailscaleStatus()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

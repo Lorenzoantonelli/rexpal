@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -60,9 +61,21 @@ object TailscaleDetector {
             override fun onLost(network: Network) = emitNow()
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = emitNow()
         }
+        // Split-tunnel Tailscale does not replace the default network, so watch TRANSPORT_VPN explicitly.
+        val vpnRequest = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val vpnCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = emitNow()
+            override fun onLost(network: Network) = emitNow()
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = emitNow()
+        }
         runCatching { cm.registerDefaultNetworkCallback(callback) }
+        runCatching { cm.registerNetworkCallback(vpnRequest, vpnCallback) }
         awaitClose {
             runCatching { cm.unregisterNetworkCallback(callback) }
+            runCatching { cm.unregisterNetworkCallback(vpnCallback) }
         }
     }.distinctUntilChanged()
 

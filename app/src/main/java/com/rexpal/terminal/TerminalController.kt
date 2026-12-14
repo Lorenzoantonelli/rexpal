@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class TerminalController(
     private val control: RexControlClient,
@@ -43,10 +44,17 @@ class TerminalController(
     @Volatile private var hasMeasuredViewport: Boolean = false
     @Volatile private var initialClaimFinished: Boolean = false
     @Volatile private var resizeJob: Job? = null
+    @Volatile private var pendingVerticalResizeOnly: Boolean = false
+    @Volatile private var mouseTrackingCached: Boolean = false
     @Volatile private var refreshPending = AtomicBoolean(false)
+    private val pendingScrollDelta = AtomicInteger(0)
+    private val scrollDrainScheduled = AtomicBoolean(false)
 
     private val _frame = MutableStateFlow<TerminalFrame?>(null)
     val frame: StateFlow<TerminalFrame?> = _frame.asStateFlow()
+
+    private val _isScrolledBack = MutableStateFlow(false)
+    val isScrolledBack: StateFlow<Boolean> = _isScrolledBack.asStateFlow()
 
     private val _isOwnedByUs = MutableStateFlow(false)
     val isOwnedByUs: StateFlow<Boolean> = _isOwnedByUs.asStateFlow()
@@ -173,6 +181,7 @@ class TerminalController(
     fun onViewportMeasured(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         if (cols < 10 || rows < 4 || closed.get()) return
         val changed = !hasMeasuredViewport || cols != lastCols || rows != lastRows || cellWidthPx != lastCellW || cellHeightPx != lastCellH
+        val verticalOnly = hasMeasuredViewport && cols == lastCols && cellWidthPx == lastCellW && cellHeightPx == lastCellH
         hasMeasuredViewport = true
         if (!changed) return
         lastCols = cols
@@ -181,33 +190,68 @@ class TerminalController(
         lastCellH = cellHeightPx
         _gridLabel.value = "${cols}×${rows}"
 
+        pendingVerticalResizeOnly = verticalOnly
+        // Wait past Android's IME animation on height-only changes so reflow/SIGWINCH never stalls scrolling.
+        scheduleMeasuredResize(if (verticalOnly) 280L else 60L)
+    }
+
+    private fun scheduleMeasuredResize(delayMs: Long) {
         resizeJob?.cancel()
         resizeJob = scope.launch {
-            delay(60)
+            delay(delayMs)
+            pendingVerticalResizeOnly = false
             if (_isOwnedByUs.value) {
                 pushMeasuredSizeNow()
             }
         }
     }
 
+    fun deferVerticalResizeForScroll() {
+        if (pendingVerticalResizeOnly && resizeJob?.isActive == true) {
+            scheduleMeasuredResize(240L)
+        }
+    }
+
     fun scrollLines(deltaRows: Int) {
-        val h = handle
-        if (h == 0L || deltaRows == 0) return
-        GhosttyBridge.nativeScrollDelta(h, deltaRows)
-        refreshFrameNow()
+        if (handle == 0L || deltaRows == 0 || closed.get()) return
+        deferVerticalResizeForScroll()
+        pendingScrollDelta.addAndGet(deltaRows)
+        drainPendingScroll()
+    }
+
+    private fun drainPendingScroll() {
+        if (!scrollDrainScheduled.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                while (!closed.get()) {
+                    val delta = pendingScrollDelta.getAndSet(0)
+                    if (delta == 0) break
+                    val h = handle
+                    if (h == 0L) break
+                    GhosttyBridge.nativeScrollDelta(h, delta)
+                    refreshFrameNow()
+                }
+            } finally {
+                scrollDrainScheduled.set(false)
+                if (pendingScrollDelta.get() != 0 && !closed.get()) {
+                    drainPendingScroll()
+                }
+            }
+        }
     }
 
     fun scrollToBottom() {
-        val h = handle
-        if (h == 0L) return
-        GhosttyBridge.nativeScrollToBottom(h)
-        refreshFrameNow()
+        if (handle == 0L || closed.get()) return
+        pendingScrollDelta.set(0)
+        scope.launch {
+            val h = handle
+            if (h == 0L || closed.get()) return@launch
+            GhosttyBridge.nativeScrollToBottom(h)
+            refreshFrameNow()
+        }
     }
 
-    fun isMouseTracking(): Boolean {
-        val h = handle
-        return h != 0L && GhosttyBridge.nativeIsMouseTracking(h)
-    }
+    fun isMouseTracking(): Boolean = mouseTrackingCached
 
     fun hyperlinkAt(col: Int, row: Int): String? {
         val h = handle
@@ -303,9 +347,11 @@ class TerminalController(
     private fun refreshFrameNow() {
         val h = handle
         if (h == 0L || closed.get()) return
+        mouseTrackingCached = GhosttyBridge.nativeIsMouseTracking(h)
         val raw = GhosttyBridge.nativeReadFrame(h) ?: return
         val parsed = TerminalFrame.parse(raw) ?: return
         _frame.value = parsed
+        _isScrolledBack.value = parsed.isScrolledBack
     }
 
     private fun clearBitmaps() {

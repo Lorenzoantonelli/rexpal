@@ -195,7 +195,7 @@ fun TerminalWorkspaceScreen(
     val appIsDark = LocalAppIsDark.current
     val terminalHaze = rememberHazeState()
 
-    val activeFrame by controller.frame.collectAsState()
+    val isScrolledBack by controller.isScrolledBack.collectAsState()
     val streamState by controller.streamState.collectAsState()
     val isOwned by controller.isOwnedByUs.collectAsState()
     val gridLabel by controller.gridLabel.collectAsState()
@@ -707,7 +707,7 @@ fun TerminalWorkspaceScreen(
                 val statusBanner = when (val st = streamState) {
                     StreamState.Connecting -> "Opening terminal stream…"
                     StreamState.LoadingSnapshot -> "Restoring Ghostty snapshot…"
-                    is StreamState.Reconnecting -> "Reconnecting stream (${st.attempt})…"
+                    is StreamState.Reconnecting -> "Reconnecting stream…"
                     StreamState.PaneClosed -> "This pane has closed."
                     is StreamState.Error -> st.message
                     StreamState.Live, StreamState.Idle -> null
@@ -810,7 +810,7 @@ fun TerminalWorkspaceScreen(
 
                 // Scrollback "Jump to live" frosted pill
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = activeFrame?.isScrolledBack == true,
+                    visible = isScrolledBack,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
@@ -1139,9 +1139,16 @@ private fun TerminalPaneTile(
     closeOverlay: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
 ) {
     val haptics = LocalRexHaptics.current
-    val frame by controller.frame.collectAsState()
+    var surfaceView by remember { mutableStateOf<TerminalSurfaceView?>(null) }
     val primary = MaterialTheme.colorScheme.primary
     val outline = MaterialTheme.colorScheme.outlineVariant
+
+    LaunchedEffect(controller, surfaceView) {
+        val view = surfaceView ?: return@LaunchedEffect
+        controller.frame.collect { frame ->
+            view.updateFrame(frame)
+        }
+    }
 
     val tileShape = if (showFocusChrome) RoundedCornerShape(6.dp) else RoundedCornerShape(0.dp)
     val borderMod = if (showFocusChrome) {
@@ -1165,17 +1172,20 @@ private fun TerminalPaneTile(
         AndroidView(
             factory = { ctx ->
                 TerminalSurfaceView(ctx).also { view ->
+                    surfaceView = view
                     onSurfaceAttached(view)
                     view.attachHaptics(haptics)
                     view.canZoom = canZoom
                     view.isActivePane = isFocused
                     view.canSwipeBack = canSwipeBack
                     view.updateStyle(palette, fontSizeSp, cursorShape)
+                    view.updateFrame(controller.frame.value)
                     view.onSendText = { controller.sendInput(it) }
                     view.onGridMeasured = { c, r, cw, ch -> controller.onViewportMeasured(c, r, cw, ch) }
                     view.onScrollLines = { delta -> controller.scrollLines(delta) }
                     view.isMouseTrackingProvider = { controller.isMouseTracking() }
                     view.onScrollWheelMouse = { up, col, row ->
+                        controller.deferVerticalResizeForScroll()
                         controller.sendInput(TerminalKeyEncoder.encodeSgrMouseWheel(up, col, row))
                     }
                     view.onFontSizeChanged = onFontSizeChanged
@@ -1195,18 +1205,19 @@ private fun TerminalPaneTile(
                 }
             },
             update = { view ->
+                surfaceView = view
                 onSurfaceAttached(view)
                 view.attachHaptics(haptics)
                 view.canZoom = canZoom
                 view.isActivePane = isFocused
                 view.canSwipeBack = canSwipeBack
                 view.updateStyle(palette, fontSizeSp, cursorShape)
-                view.updateFrame(frame)
                 view.onSendText = { controller.sendInput(it) }
                 view.onGridMeasured = { c, r, cw, ch -> controller.onViewportMeasured(c, r, cw, ch) }
                 view.onScrollLines = { delta -> controller.scrollLines(delta) }
                 view.isMouseTrackingProvider = { controller.isMouseTracking() }
                 view.onScrollWheelMouse = { up, col, row ->
+                    controller.deferVerticalResizeForScroll()
                     controller.sendInput(TerminalKeyEncoder.encodeSgrMouseWheel(up, col, row))
                 }
                 view.onFontSizeChanged = onFontSizeChanged

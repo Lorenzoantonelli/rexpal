@@ -185,4 +185,24 @@ class RexProtocolTest {
         assertEquals(RectFraction(0.5f, 0.5f, 0.5f, 0.5f), rects["b3"])
         client.disconnect()
     }
+
+    @Test
+    fun capsAutoReconnectAtThreeAttemptsAndRespectsVpnPause() {
+        assertTrue(RexControlClient.shouldAutoReconnect(1))
+        assertTrue(RexControlClient.shouldAutoReconnect(2))
+        assertTrue(RexControlClient.shouldAutoReconnect(3))
+        assertFalse(RexControlClient.shouldAutoReconnect(4))
+
+        val ep = RexAddressResolver.resolve("mac.tail1a2b.ts.net").getOrThrow()
+        val client = RexControlClient(
+            host = RexHost("h2", "Mac", "mac.tail1a2b.ts.net"),
+            endpoint = ep,
+            canAutoConnect = { false },
+        )
+        client.connect()
+        assertEquals(ConnectionState.WaitingForVpn, client.connectionState.value)
+        client.retryNow()
+        assertEquals(ConnectionState.WaitingForVpn, client.connectionState.value)
+        client.disconnect()
+    }
 }

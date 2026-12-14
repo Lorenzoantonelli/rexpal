@@ -65,12 +65,27 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     val settings: StateFlow<AppSettings> = prefs.settings
     val hosts: StateFlow<List<RexHost>> = prefs.hosts
 
-    val tailscaleStatus: StateFlow<TailscaleStatus> = TailscaleDetector.observeStatus(application)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = TailscaleDetector.currentStatus(application),
-        )
+    private val manualTailscaleRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+
+    val tailscaleStatus: StateFlow<TailscaleStatus> = kotlinx.coroutines.flow.merge(
+        TailscaleDetector.observeStatus(application),
+        manualTailscaleRefresh.let { trigger ->
+            kotlinx.coroutines.flow.flow {
+                trigger.collect { emit(TailscaleDetector.currentStatus(application)) }
+            }
+        },
+    ).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = TailscaleDetector.currentStatus(application),
+    )
+
+    private fun isTailscalePaused(status: TailscaleStatus): Boolean =
+        status.appInstalled && !status.vpnActive
+
+    fun refreshTailscaleStatus() {
+        manualTailscaleRefresh.tryEmit(Unit)
+    }
 
     private val clients = ConcurrentHashMap<String, RexControlClient>()
     private val clientJobs = ConcurrentHashMap<String, Job>()
@@ -112,6 +127,19 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             hosts.collect { syncClients(it) }
+        }
+        viewModelScope.launch {
+            tailscaleStatus.collect { status ->
+                val paused = isTailscalePaused(status)
+                for (client in clients.values) {
+                    if (!client.isTailscale) continue
+                    if (paused) {
+                        client.pauseForVpn()
+                    } else if (client.connectionState.value is ConnectionState.WaitingForVpn) {
+                        client.retryNow()
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             combine(hostSnapshots, _activeTarget, _zoomedBlockId) { _, target, zoomed ->
@@ -173,6 +201,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
                 endpoint = endpoint,
                 httpClient = sharedHttpClient,
                 appVersion = BuildConfig.VERSION_NAME,
+                canAutoConnect = { !endpoint.isTailscale || !isTailscalePaused(tailscaleStatus.value) },
             )
             clients[host.id] = client
             clientJobs[host.id] = viewModelScope.launch {
@@ -207,7 +236,13 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun retryHost(hostId: String) {
-        clients[hostId]?.retryNow()
+        val client = clients[hostId] ?: return
+        if (client.isTailscale && isTailscalePaused(tailscaleStatus.value)) {
+            client.pauseForVpn()
+            _snackbar.tryEmit("Turn on Tailscale to connect")
+            return
+        }
+        client.retryNow()
     }
 
     fun navigateToHub() {
@@ -573,10 +608,16 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     fun setAlwaysShowQuickKeys(enabled: Boolean) = prefs.updateSettings { it.copy(alwaysShowQuickKeys = enabled) }
 
     fun refreshAllHosts() {
+        refreshTailscaleStatus()
+        val paused = isTailscalePaused(tailscaleStatus.value)
         val currentClients = clients.values.toList()
         if (currentClients.isEmpty()) return
         currentClients.forEach { client ->
-            client.retryNow()
+            if (client.isTailscale && paused) {
+                client.pauseForVpn()
+            } else {
+                client.retryNow()
+            }
         }
     }
 

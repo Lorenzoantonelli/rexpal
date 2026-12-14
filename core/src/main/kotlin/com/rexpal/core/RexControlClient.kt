@@ -38,12 +38,17 @@ class RexControlClient(
     private val endpoint: ResolvedEndpoint,
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val appVersion: String = "0.1.0",
+    private val canAutoConnect: () -> Boolean = { true },
 ) {
     companion object {
         const val SUBPROTOCOL = "rex.control.v1"
         const val CLIENT_API_MAX = 19
         const val CLIENT_API_MIN = 7
+        const val MAX_AUTO_RECONNECT_ATTEMPTS = 3
         private const val REQUEST_TIMEOUT_MS = 15_000L
+
+        internal fun shouldAutoReconnect(nextAttempt: Int, maxAttempts: Int = MAX_AUTO_RECONNECT_ATTEMPTS): Boolean =
+            nextAttempt in 1..maxAttempts
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -113,15 +118,33 @@ class RexControlClient(
         }
     }
 
+    val isTailscale: Boolean
+        get() = endpoint.isTailscale
+
     fun connect() {
         if (closed.get()) return
+        if (!canAutoConnect()) {
+            pauseForVpn()
+            return
+        }
         if (!started.compareAndSet(false, true)) {
-            if (_connectionState.value is ConnectionState.Error || _connectionState.value is ConnectionState.Disconnected) {
-                openSocket(attempt = 0)
+            val st = _connectionState.value
+            if (st is ConnectionState.Error || st is ConnectionState.Disconnected || st is ConnectionState.WaitingForVpn) {
+                openSocket(attempt = 1)
             }
             return
         }
-        openSocket(attempt = 0)
+        openSocket(attempt = 1)
+    }
+
+    fun pauseForVpn() {
+        if (closed.get()) return
+        reconnectJob?.cancel()
+        reconnectJob = null
+        socket?.cancel()
+        socket = null
+        failAllPending(IllegalStateException("Tailscale VPN is off"))
+        _connectionState.value = ConnectionState.WaitingForVpn
     }
 
     fun disconnect() {
@@ -137,8 +160,13 @@ class RexControlClient(
 
     fun retryNow() {
         if (closed.get()) return
+        if (!canAutoConnect()) {
+            pauseForVpn()
+            return
+        }
+        started.set(true)
         reconnectJob?.cancel()
-        openSocket(attempt = 0)
+        openSocket(attempt = 1)
     }
 
     fun enqueueWrite(sessionId: String, blockId: String, text: String) {
@@ -154,8 +182,12 @@ class RexControlClient(
 
     private fun openSocket(attempt: Int) {
         if (closed.get()) return
+        if (!canAutoConnect()) {
+            pauseForVpn()
+            return
+        }
         socket?.cancel()
-        _connectionState.value = if (attempt == 0) {
+        _connectionState.value = if (attempt <= 1) {
             ConnectionState.Connecting
         } else {
             ConnectionState.Reconnecting(attempt, null)
@@ -235,10 +267,20 @@ class RexControlClient(
 
     private fun scheduleReconnect(nextAttempt: Int, reason: String?) {
         if (closed.get()) return
+        if (!canAutoConnect()) {
+            pauseForVpn()
+            return
+        }
+        if (!shouldAutoReconnect(nextAttempt)) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            _connectionState.value = ConnectionState.Error(reason ?: "Could not reach ${endpoint.host}")
+            return
+        }
         _connectionState.value = ConnectionState.Reconnecting(nextAttempt, reason)
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val backoffMs = min(15_000L, 1_000L * (1L shl min(nextAttempt - 1, 4)))
+            val backoffMs = min(4_000L, 1_500L * (nextAttempt - 1).coerceAtLeast(1))
             delay(backoffMs)
             openSocket(nextAttempt)
         }

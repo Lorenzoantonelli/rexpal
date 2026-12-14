@@ -207,14 +207,18 @@ class RexTerminalStream(
 
     private fun scheduleReconnect(nextAttempt: Int, useResume: Boolean, reason: String?) {
         if (closed.get()) return
-        if (nextAttempt > 8) {
+        if (control.connectionState.value is ConnectionState.WaitingForVpn) {
+            _state.value = StreamState.Error("Tailscale VPN is off")
+            return
+        }
+        if (nextAttempt > RexControlClient.MAX_AUTO_RECONNECT_ATTEMPTS) {
             _state.value = StreamState.Error(reason ?: "Terminal stream disconnected")
             return
         }
         _state.value = StreamState.Reconnecting(nextAttempt)
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val delayMs = min(8_000L, 500L * (1L shl min(nextAttempt - 1, 4)))
+            val delayMs = min(4_000L, 1_000L * nextAttempt)
             delay(delayMs)
             if (useResume && reconnectToken != null) {
                 openResume(nextAttempt)

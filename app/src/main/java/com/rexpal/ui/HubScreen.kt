@@ -3,7 +3,9 @@ package com.rexpal.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,11 +42,14 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material.icons.rounded.VpnKeyOff
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -84,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -149,6 +155,7 @@ fun HubScreen(
     val scope = rememberCoroutineScope()
 
     var filter by rememberSaveable { mutableStateOf(HubFilter.ALL) }
+    var collapsedSessionKeys by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var editingHost by remember { mutableStateOf<RexHost?>(null) }
     var showHostSheet by remember { mutableStateOf(false) }
     var renameSessionState by remember { mutableStateOf<Pair<String, SessionInfo>?>(null) }
@@ -166,13 +173,6 @@ fun HubScreen(
         snapshots.firstOrNull { it.connectionState is ConnectionState.Connected }
     }
     val fabIsAddHost = isCompact && snapshots.isNotEmpty() && firstConnected == null
-
-    // Only warn about external Tailscale when a Tailscale host is actually failing to connect.
-    val showTailscaleBanner = remember(snapshots, tailscaleStatus.vpnActive) {
-        !tailscaleStatus.vpnActive && snapshots.any {
-            it.endpoint?.isTailscale == true && it.connectionState !is ConnectionState.Connected
-        }
-    }
 
     val hasOpenModal = showHostSheet || renameSessionState != null || confirmDeleteHost != null || confirmEndSession != null
     val barStyle = rememberFrostedBarStyle(baseColor = MaterialTheme.colorScheme.background, isDark = isDark)
@@ -201,57 +201,56 @@ fun HubScreen(
                         scrolledContainerColor = Color.Transparent,
                     ),
                     title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "RexPal",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            TailscalePill(
-                                status = tailscaleStatus,
-                                onClick = {
-                                    haptics.tap()
-                                    TailscaleDetector.openTailscaleApp(context)
-                                },
-                            )
-                        }
+                        Text(
+                            text = "RexPal",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     },
                     actions = {
                         if (snapshots.isNotEmpty() && !fabIsAddHost) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .border(0.75.dp, frostedBorderColor(isDark), RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        haptics.tap()
-                                        editingHost = null
-                                        showHostSheet = true
-                                    },
+                            TextButton(
+                                onClick = {
+                                    haptics.tap()
+                                    editingHost = null
+                                    showHostSheet = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Host",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Host",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
+                        }
+                        IconButton(
+                            onClick = {
+                                haptics.tap()
+                                TailscaleDetector.openTailscaleApp(context)
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (tailscaleStatus.vpnActive) Icons.Rounded.VpnKey else Icons.Rounded.VpnKeyOff,
+                                contentDescription = when {
+                                    tailscaleStatus.vpnActive -> "Tailscale VPN active"
+                                    tailscaleStatus.appInstalled -> "Tailscale VPN off. Open Tailscale"
+                                    else -> "Install Tailscale"
+                                },
+                                tint = if (tailscaleStatus.vpnActive) {
+                                    statusColors.live
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                         IconButton(
                             onClick = {
@@ -338,18 +337,6 @@ fun HubScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        if (showTailscaleBanner) {
-                            item(key = "tailscale_banner") {
-                                TailscaleWarningCard(
-                                    tailscaleStatus = tailscaleStatus,
-                                    onAction = {
-                                        haptics.tap()
-                                        TailscaleDetector.openTailscaleApp(context)
-                                    },
-                                )
-                            }
-                        }
-
                         item(key = "filter_chips") {
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -378,8 +365,22 @@ fun HubScreen(
                                 snapshot = snapshot,
                                 filter = filter,
                                 activeTarget = activeTarget,
+                                collapsedSessionKeys = collapsedSessionKeys,
                                 mono = mono,
                                 isDark = isDark,
+                                onToggleSessionCollapse = { sessionId ->
+                                    haptics.tick()
+                                    val key = "${snapshot.host.id}:$sessionId"
+                                    collapsedSessionKeys = if (key in collapsedSessionKeys) {
+                                        collapsedSessionKeys - key
+                                    } else {
+                                        collapsedSessionKeys + key
+                                    }
+                                },
+                                onOpenTailscale = {
+                                    haptics.tap()
+                                    TailscaleDetector.openTailscaleApp(context)
+                                },
                                 onOpenPane = { sessionId, windowId, blockId ->
                                     haptics.tap()
                                     onOpenPane(snapshot.host.id, sessionId, windowId, blockId)
@@ -411,6 +412,10 @@ fun HubScreen(
                                 },
                                 onNewWindow = { session ->
                                     haptics.tap()
+                                    val key = "${snapshot.host.id}:${session.sessionId}"
+                                    if (key in collapsedSessionKeys) {
+                                        collapsedSessionKeys = collapsedSessionKeys - key
+                                    }
                                     onCreateWindow(snapshot.host.id, session.sessionId)
                                 },
                             )
@@ -554,110 +559,6 @@ fun HubScreen(
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun TailscaleWarningCard(
-    tailscaleStatus: TailscaleStatus,
-    onAction: () -> Unit,
-) {
-    val statusColors = LocalRexStatusColors.current
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(0.75.dp, statusColors.waiting.copy(alpha = 0.28f), RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
-        color = statusColors.waitingContainer.copy(alpha = 0.9f),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.VpnLock,
-                contentDescription = null,
-                tint = statusColors.waiting,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (tailscaleStatus.appInstalled) {
-                        "Tailscale VPN is disconnected"
-                    } else {
-                        "Tailscale app not detected"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "RexPal connects through the external Tailscale app.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            TextButton(onClick = onAction) {
-                Text(if (tailscaleStatus.appInstalled) "Open" else "Install")
-            }
-        }
-    }
-}
-
-@Composable
-private fun TailscalePill(
-    status: TailscaleStatus,
-    onClick: () -> Unit,
-) {
-    val statusColors = LocalRexStatusColors.current
-    val isDark = LocalAppIsDark.current
-    val bg = if (status.vpnActive) {
-        statusColors.liveContainer.copy(alpha = 0.9f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-    }
-    val fg = if (status.vpnActive) statusColors.live else MaterialTheme.colorScheme.onSurfaceVariant
-    val label = when {
-        status.vpnActive -> "Tailscale"
-        status.appInstalled -> "VPN off"
-        else -> "Get Tailscale"
-    }
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = "Tailscale status: $label" },
-    ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = bg,
-            modifier = Modifier.border(0.75.dp, if (status.vpnActive) fg.copy(alpha = 0.25f) else frostedBorderColor(isDark), RoundedCornerShape(999.dp)),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(fg),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = fg,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
     }
 }
 
@@ -830,8 +731,11 @@ private fun HostSection(
     snapshot: HostSnapshot,
     filter: HubFilter,
     activeTarget: ActiveTerminalTarget?,
+    collapsedSessionKeys: List<String>,
     mono: androidx.compose.ui.text.font.FontFamily,
     isDark: Boolean,
+    onToggleSessionCollapse: (sessionId: String) -> Unit,
+    onOpenTailscale: () -> Unit,
     onOpenPane: (sessionId: String, windowId: String, blockId: String) -> Unit,
     onEditHost: () -> Unit,
     onRequestDeleteHost: () -> Unit,
@@ -846,10 +750,10 @@ private fun HostSection(
 
     val (connDotColor, connStateLabel) = when (snapshot.connectionState) {
         is ConnectionState.Connected -> statusColors.live to "Connected"
-        is ConnectionState.Connecting -> statusColors.waiting to "Connecting"
-        is ConnectionState.Reconnecting -> statusColors.waiting to "Reconnecting"
-        is ConnectionState.Error -> statusColors.offline to "Connection error"
-        ConnectionState.Disconnected -> statusColors.offline to "Disconnected"
+        is ConnectionState.Connecting, is ConnectionState.Reconnecting -> statusColors.waiting to "Connecting"
+        ConnectionState.WaitingForVpn -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f) to "Tailscale off"
+        is ConnectionState.Error -> statusColors.offline to "Unreachable"
+        ConnectionState.Disconnected -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f) to "Disconnected"
     }
 
     val filteredSessions = remember(snapshot.sessions, filter) {
@@ -896,12 +800,6 @@ private fun HostSection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            if (snapshot.connectionState !is ConnectionState.Connected) {
-                IconButton(onClick = onRetry) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reconnect ${snapshot.host.name}")
-                }
             }
 
             Box {
@@ -967,17 +865,41 @@ private fun HostSection(
                 .border(0.75.dp, frostedBorderColor(isDark), groupShape),
         ) {
             when (val conn = snapshot.connectionState) {
+                ConnectionState.WaitingForVpn -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnKeyOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Tailscale is off",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenTailscale) { Text("Open Tailscale") }
+                    }
+                }
                 is ConnectionState.Error -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ErrorOutline,
                             contentDescription = "Connection error",
                             tint = statusColors.offline,
+                            modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
@@ -990,50 +912,30 @@ private fun HostSection(
                     }
                 }
                 ConnectionState.Connecting, is ConnectionState.Reconnecting -> {
-                    val primaryLine = if (conn is ConnectionState.Reconnecting && !conn.reason.isNullOrBlank()) {
-                        humanizeConnectionError(conn.reason!!)
-                    } else {
-                        "Connecting to Rex…"
-                    }
-                    val subLine = if (conn is ConnectionState.Reconnecting) {
-                        "Retrying automatically (attempt ${conn.attempt})"
-                    } else {
-                        null
-                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = statusColors.waiting,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                         Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = primaryLine,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            if (subLine != null) {
-                                Text(
-                                    text = subLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        TextButton(onClick = onRetry) { Text("Retry") }
+                        Text(
+                            text = "Connecting…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 ConnectionState.Disconnected -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -1075,11 +977,14 @@ private fun HostSection(
                                         thickness = 0.5.dp,
                                     )
                                 }
+                                val sessionKey = "${snapshot.host.id}:${session.sessionId}"
                                 SessionBlock(
                                     session = session,
                                     hostId = snapshot.host.id,
                                     activeTarget = activeTarget,
+                                    isCollapsed = sessionKey in collapsedSessionKeys,
                                     mono = mono,
+                                    onToggleCollapse = { onToggleSessionCollapse(session.sessionId) },
                                     onOpenWindow = { win ->
                                         val pane = win.primaryPane
                                         if (pane != null) {
@@ -1104,33 +1009,98 @@ private fun SessionBlock(
     session: SessionInfo,
     hostId: String,
     activeTarget: ActiveTerminalTarget?,
+    isCollapsed: Boolean,
     mono: androidx.compose.ui.text.font.FontFamily,
+    onToggleCollapse: () -> Unit,
     onOpenWindow: (WindowInfo) -> Unit,
     onNewWindow: () -> Unit,
     onRenameSession: () -> Unit,
     onRequestDestroySession: () -> Unit,
 ) {
+    val statusColors = LocalRexStatusColors.current
     var menuOpen by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isCollapsed) -90f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "session_chevron",
+    )
+    val collapsedActivity = remember(session.windows) {
+        when {
+            session.windows.any { it.highestActivity == ProgramActivity.WAITING } -> ProgramActivity.WAITING
+            session.windows.any { it.highestActivity == ProgramActivity.ERROR } -> ProgramActivity.ERROR
+            session.windows.any { it.highestActivity == ProgramActivity.WORKING } -> ProgramActivity.WORKING
+            else -> ProgramActivity.IDLE
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp),
+            .padding(bottom = if (isCollapsed) 4.dp else 8.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 4.dp, top = 6.dp),
+                .padding(start = 8.dp, end = 4.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = session.displayTitle,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onToggleCollapse)
+                    .padding(horizontal = 8.dp)
+                    .semantics {
+                        val tabWord = if (session.windows.size == 1) "tab" else "tabs"
+                        contentDescription = "${session.displayTitle}, ${session.windows.size} $tabWord, " +
+                            if (isCollapsed) "collapsed" else "expanded"
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(chevronRotation),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = session.displayTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isCollapsed) {
+                    Spacer(Modifier.width(8.dp))
+                    if (collapsedActivity != ProgramActivity.IDLE) {
+                        val dotColor = when (collapsedActivity) {
+                            ProgramActivity.WAITING -> statusColors.waiting
+                            ProgramActivity.ERROR -> statusColors.offline
+                            ProgramActivity.WORKING -> statusColors.live
+                            ProgramActivity.IDLE -> Color.Transparent
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = if (session.windows.size == 1) "1 tab" else "${session.windows.size} tabs",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
             // Explicit labeled "+ Tab" action with >=48dp touch height
             TextButton(
                 onClick = onNewWindow,
@@ -1187,16 +1157,24 @@ private fun SessionBlock(
             }
         }
 
-        for (win in session.windows) {
-            val isSelected = activeTarget?.hostId == hostId &&
-                activeTarget.sessionId == session.sessionId &&
-                activeTarget.windowId == win.windowId
-            WindowRow(
-                window = win,
-                isSelected = isSelected,
-                mono = mono,
-                onClick = { onOpenWindow(win) },
-            )
+        AnimatedVisibility(
+            visible = !isCollapsed,
+            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(150)),
+            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(tween(120)),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                for (win in session.windows) {
+                    val isSelected = activeTarget?.hostId == hostId &&
+                        activeTarget.sessionId == session.sessionId &&
+                        activeTarget.windowId == win.windowId
+                    WindowRow(
+                        window = win,
+                        isSelected = isSelected,
+                        mono = mono,
+                        onClick = { onOpenWindow(win) },
+                    )
+                }
+            }
         }
     }
 }
@@ -1342,13 +1320,13 @@ private fun humanizeConnectionError(raw: String): String {
     val lower = cleaned.lowercase()
     return when {
         "failed to connect" in lower || "econnrefused" in lower ->
-            "Can't reach host — check Tailscale or that Rex is running"
+            "Host unreachable"
         "unable to resolve host" in lower || "unknownhost" in lower ->
-            "Host address couldn't be resolved — check MagicDNS or network"
+            "Host not found"
         "timeout" in lower || "timed out" in lower ->
-            "Connection timed out — host may be asleep or unreachable"
+            "Connection timed out"
         "ssl" in lower || "certificate" in lower || "handshake" in lower ->
-            "TLS handshake failed — verify HTTPS / Tailscale Serve on the host"
+            "TLS handshake failed"
         else -> cleaned.replace("to /", "to ")
     }
 }
