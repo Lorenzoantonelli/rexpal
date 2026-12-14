@@ -9,10 +9,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,6 +83,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -129,6 +134,25 @@ private enum class HubFilter(val label: String) {
     WAITING("Needs input"),
 }
 
+internal sealed interface NewSessionFabAction {
+    data object Hidden : NewSessionFabAction
+    data class CreateDirectly(val hostId: String) : NewSessionFabAction
+    data class PickHost(val hosts: List<HostSnapshot>) : NewSessionFabAction
+}
+
+internal fun resolveNewSessionFabAction(
+    isCompact: Boolean,
+    snapshots: List<HostSnapshot>,
+): NewSessionFabAction {
+    if (!isCompact) return NewSessionFabAction.Hidden
+    val connected = snapshots.filter { it.connectionState is ConnectionState.Connected }
+    return when (connected.size) {
+        0 -> NewSessionFabAction.Hidden
+        1 -> NewSessionFabAction.CreateDirectly(connected.first().host.id)
+        else -> NewSessionFabAction.PickHost(connected)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HubScreen(
@@ -158,6 +182,7 @@ fun HubScreen(
     var collapsedSessionKeys by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var editingHost by remember { mutableStateOf<RexHost?>(null) }
     var showHostSheet by remember { mutableStateOf(false) }
+    var showNewSessionHostPicker by remember { mutableStateOf(false) }
     var renameSessionState by remember { mutableStateOf<Pair<String, SessionInfo>?>(null) }
     var confirmDeleteHost by remember { mutableStateOf<RexHost?>(null) }
     var confirmEndSession by remember { mutableStateOf<Pair<String, SessionInfo>?>(null) }
@@ -169,12 +194,21 @@ fun HubScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
     }
 
-    val firstConnected = remember(snapshots) {
-        snapshots.firstOrNull { it.connectionState is ConnectionState.Connected }
+    val connectedHosts = remember(snapshots) {
+        snapshots.filter { it.connectionState is ConnectionState.Connected }
     }
-    val fabIsAddHost = isCompact && snapshots.isNotEmpty() && firstConnected == null
+    val fabAction = remember(isCompact, snapshots) {
+        resolveNewSessionFabAction(isCompact = isCompact, snapshots = snapshots)
+    }
+    val fabVisible = fabAction !is NewSessionFabAction.Hidden
 
-    val hasOpenModal = showHostSheet || renameSessionState != null || confirmDeleteHost != null || confirmEndSession != null
+    // Close picker automatically if all hosts disconnect while it is open.
+    LaunchedEffect(connectedHosts.isEmpty()) {
+        if (connectedHosts.isEmpty()) showNewSessionHostPicker = false
+    }
+
+    val hostPickerOpen = showNewSessionHostPicker && connectedHosts.isNotEmpty()
+    val hasOpenModal = showHostSheet || hostPickerOpen || renameSessionState != null || confirmDeleteHost != null || confirmEndSession != null
     val barStyle = rememberFrostedBarStyle(baseColor = MaterialTheme.colorScheme.background, isDark = isDark)
     val dividerColor by animateColorAsState(
         targetValue = if (isScrolled) frostedBorderColor(isDark) else Color.Transparent,
@@ -208,7 +242,7 @@ fun HubScreen(
                         )
                     },
                     actions = {
-                        if (snapshots.isNotEmpty() && !fabIsAddHost) {
+                        if (snapshots.isNotEmpty()) {
                             TextButton(
                                 onClick = {
                                     haptics.tap()
@@ -266,15 +300,23 @@ fun HubScreen(
             }
         },
         floatingActionButton = {
-            if (isCompact && snapshots.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = fabVisible,
+                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
+                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
+            ) {
                 ExtendedFloatingActionButton(
                     onClick = {
-                        haptics.tap()
-                        if (firstConnected != null) {
-                            onCreateSession(firstConnected.host.id, null)
-                        } else {
-                            editingHost = null
-                            showHostSheet = true
+                        when (val action = fabAction) {
+                            NewSessionFabAction.Hidden -> Unit
+                            is NewSessionFabAction.CreateDirectly -> {
+                                haptics.tap()
+                                onCreateSession(action.hostId, null)
+                            }
+                            is NewSessionFabAction.PickHost -> {
+                                haptics.tap()
+                                showNewSessionHostPicker = true
+                            }
                         }
                     },
                     shape = RoundedCornerShape(20.dp),
@@ -282,12 +324,12 @@ fun HubScreen(
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     icon = {
                         Icon(
-                            imageVector = if (firstConnected != null) Icons.Rounded.Terminal else Icons.Rounded.Dns,
+                            imageVector = Icons.Rounded.Terminal,
                             contentDescription = null,
                         )
                     },
                     text = {
-                        Text(if (firstConnected != null) "New session" else "Add host")
+                        Text("New session")
                     },
                 )
             }
@@ -333,7 +375,7 @@ fun HubScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = innerPadding.calculateTopPadding() + 8.dp,
-                            bottom = if (isCompact) 104.dp else 28.dp,
+                            bottom = if (fabVisible) 104.dp else 28.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -439,6 +481,18 @@ fun HubScreen(
                     haptics.reject()
                 }
                 error
+            },
+        )
+    }
+
+    if (hostPickerOpen) {
+        NewSessionHostPickerSheet(
+            hosts = connectedHosts,
+            onDismiss = { showNewSessionHostPicker = false },
+            onSelectHost = { hostId ->
+                haptics.tap()
+                showNewSessionHostPicker = false
+                onCreateSession(hostId, null)
             },
         )
     }
@@ -800,6 +854,17 @@ private fun HostSection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            if (snapshot.connectionState is ConnectionState.Connected) {
+                IconButton(onClick = onNewSession) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "New session on ${snapshot.host.name}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
 
             Box {
@@ -1441,6 +1506,147 @@ private fun HostEditorSheet(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(if (initial == null) "Connect" else "Save")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewSessionHostPickerSheet(
+    hosts: List<HostSnapshot>,
+    onDismiss: () -> Unit,
+    onSelectHost: (hostId: String) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val statusColors = LocalRexStatusColors.current
+    val mono = LocalMonoFontFamily.current
+    val isDark = LocalAppIsDark.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = frostedSheetContainerColor(isDark),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        scrimColor = frostedSheetScrimColor(isDark),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "New session",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = "Choose a connected host",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            val groupShape = RoundedCornerShape(20.dp)
+            Surface(
+                shape = groupShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.75.dp, frostedBorderColor(isDark), groupShape),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    hosts.forEachIndexed { idx, snapshot ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                thickness = 0.5.dp,
+                            )
+                        }
+                        val address = snapshot.endpoint?.displayAddress ?: snapshot.host.address
+                        val sessionCountLabel = when (snapshot.sessions.size) {
+                            0 -> "No sessions"
+                            1 -> "1 session"
+                            else -> "${snapshot.sessions.size} sessions"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectHost(snapshot.host.id) }
+                                .heightIn(min = 58.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .semantics {
+                                    contentDescription = "New session on ${snapshot.host.name}, $address, $sessionCountLabel"
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColors.live),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = snapshot.host.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = address,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = sessionCountLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
