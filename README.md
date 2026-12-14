@@ -1,69 +1,50 @@
-# <img src="docs/icon.png" alt="RexPal app icon" width="40" height="40" align="absmiddle"> RexPal
+# <img src="docs/icon.png" alt="RexPal app icon" width="38" height="38" align="absmiddle"> RexPal
 
-An open-source, native Android client for [Superlogical Rex](https://www.superlogical.com/rex), built with **Jetpack Compose (Material Design 3)**, **libghostty-vt**, and bundled **JetBrains Mono Nerd Font**.
+Native Android client for [Superlogical Rex](https://www.superlogical.com/rex), built with Jetpack Compose and `libghostty-vt`.
 
-RexPal is designed to feel unmistakably native on Android: lean architecture, zero embedded VPN daemon, fluid gesture navigation, Android 14+ predictive back transitions, and crisp haptic feedback.
+<p align="center">
+  <img src="docs/screenshot-hub.png" alt="RexPal Hub screen" width="250" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshot-splits.png" alt="RexPal live tiled splits" width="250" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshot-settings.png" alt="RexPal Settings screen" width="250" />
+</p>
 
-## Highlights
+## Features
 
-- **External Tailscale VPN — zero embedded daemon.** RexPal connects to your `*.ts.net` Rex hosts directly over HTTPS/WSS using the official external [Tailscale Android app](https://play.google.com/store/apps/details?id=com.tailscale.ipn) already configured on your device (as well as direct LAN hosts on port `7297`). It detects Tailscale VPN status and provides a one-tap shortcut to open Tailscale if disconnected.
-- **Native Ghostty terminal (`libghostty-vt`).** Decodes Rex's `GHOSTSNP` binary snapshots and live VT stream natively, supporting 256-color/truecolor, scrollback, OSC-8 hyperlinks, SGR mouse tracking, and Kitty graphics.
-- **Bundled JetBrains Mono Nerd Font Mono.** Regular, Bold, Italic, and Bold Italic faces are packaged directly in the APK for immediate offline rendering of code, box-drawing characters, and Nerd Font glyphs.
-- **Gesture-first navigation, live tiled splits & predictive back.**
-  - Android 14+ **predictive back** edge-swipe animation from the Terminal and Settings back to the Hub.
-  - **True tiled split view** renders a window's split panes simultaneously according to Rex's layout tree, with a crisp focus border and one-tap switching.
-  - **2-finger swipe right** to split right, **2-finger swipe down** to split down — with a live split preview divider and haptic threshold detent (avoiding Android edge-back and 3-finger screenshot gestures).
-  - **Double-tap any split pane** (or tap the header zoom pill) to **zoom** it full screen and hide the other splits; double-tap again to restore the tiled layout.
-  - **Pull down** the compact workspace header pill (or tap it) for the Tabs & Split Actions sheet.
-  - **Pinch-to-zoom** font sizing with live grid HUD (`13sp · 92×38`), momentum scrollback fling, and long-press URL detection or drag text selection.
-- **Tactile haptics.** Subtle, configurable haptic confirmation for quick keys, modifier locks, pane swipes, font steps, scroll snap-to-live, and predictive back commits.
-- **Desktop-friendly coexistence.** Tab and pane navigation stays local to your phone without hijacking a connected desktop client, with a one-tap `Phone` / `Desk` ownership toggle (`session.own_block` / `session.disown_block`).
-- **File & image uploads.** Attach files or screenshots straight into any active pane (Rex API revision 11+).
-- **Adaptive Android UI.** Phone-first one-handed layout with automatic two-pane sidebar navigation on tablets and unfolded foldables (`>= 840dp`), Light/Dark/System themes, optional Material You dynamic color (Android 12+), and 6 curated terminal color palettes.
+- **External Tailscale or LAN** — Connects to `*.ts.net` hosts through the official [Tailscale Android app](https://play.google.com/store/apps/details?id=com.tailscale.ipn) (no embedded VPN daemon) or directly over LAN (`:7297`).
+- **Native Ghostty terminal** — Powered by `libghostty-vt` with `GHOSTSNP` snapshots, truecolor, scrollback, OSC-8 hyperlinks, SGR mouse tracking, Kitty graphics, and bundled JetBrains Mono Nerd Font.
+- **Live tiled splits** — View and focus split panes simultaneously, 2-finger swipe to split right/down, double-tap to zoom, or double-tap the corner `×` pill to close a split.
+- **One-handed gestures** — Global left-to-right swipe to go back, scroll up to dismiss the keyboard, pinch-to-zoom font size, pull-down workspace sheet, and configurable haptics.
+- **Desktop coexistence** — Tab/pane switching stays local to your phone, with a one-tap `Phone` / `Desk` PTY ownership toggle and file/image uploads.
+- **Adaptive Material 3** — Collapsible sessions, light/dark themes, optional Material You dynamic color, 6 terminal palettes, and a two-pane tablet layout.
 
 ## Requirements
 
-1. A running [Rex](https://www.superlogical.com/rex) server on macOS or Linux.
-2. For remote tailnet access: the official **Tailscale** Android app installed and connected on your phone, and Rex's Tailscale HTTPS listener enabled on your host.
-3. For trusted LAN access: `rex server start --extra-listen :7297 --allow-anonymous`.
+- A running [Rex](https://www.superlogical.com/rex) server on macOS or Linux.
+- Official **Tailscale** Android app for `*.ts.net` hosts, or `rex server start --extra-listen :7297 --allow-anonymous` on a trusted LAN.
 
-## Building from source
+## Build from source
 
-Requires:
-- Android SDK (platform 36, build-tools 36.1.0) + Android NDK
-- JDK 17+ (Android Studio's bundled JBR works out of the box)
-- [`uv`](https://docs.astral.sh/uv/) (for running the Python build scripts)
+Requires Android SDK (API 36 + NDK), JDK 17+, and [`uv`](https://docs.astral.sh/uv/).
 
 ```sh
-# 1. Fetch bundled JetBrains Mono Nerd Font Mono assets (if not already present)
 uv run python tools/fetch_fonts.py
-
-# 2. Run unit tests and build the debug APK (automatically compiles libghostty-vt)
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The APK is produced at `app/build/outputs/apk/debug/app-debug.apk` (arm64-v8a, 16 KB page-aligned).
+Output APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Project structure
+## Acknowledgements
 
-- `core/` — Pure Kotlin/JVM Rex wire protocol client (`rex.control.v1`, `rex.data.terminal.v1`, `rex.data.bytes.v1`), address resolver, nonce-authenticated APC scanner, and unit tests.
-- `native/` — Clean-room C JNI bridge (`ghostty_jni.c`) against official `libghostty-vt`.
-- `app/` — Jetpack Compose Material 3 Android application, `TerminalSurfaceView`, bundled JetBrains Mono Nerd Font Mono, haptics engine, and adaptive screens.
-- `tools/` — Reproducible `uv`-compatible Python build scripts for `libghostty-vt` and Nerd Font assets.
+RexPal is an original codebase and UI design licensed under MIT, built on or informed by:
 
-## Acknowledgements & Disclosures
-
-RexPal is an independent, original open-source codebase and UI design, released under the **MIT License**. We gratefully acknowledge the following projects:
-
-- **[Superlogical Rex](https://www.superlogical.com/rex)** — the terminal multiplexer, session model, and wire protocol.
-- **[Rexling](https://github.com/shulhi/rexling)** by Shulhi Sapli and contributors (Apache License 2.0) — referenced to understand the Rex wire protocol and connection flow. No source code or UI design was copied.
-- **[RexPocket](https://github.com/leizhiyuan/rexpocket)** by Lei Zhiyuan and contributors — referenced to understand the Rex wire protocol and connection flow. No source code or UI design was copied.
-- **[Ghostty / `libghostty-vt`](https://github.com/ghostty-org/ghostty)** by Mitchell Hashimoto and contributors (MIT License) — terminal emulation and `GHOSTSNP` snapshot decoding, compiled from upstream `vt-1.0.2`.
-- **[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)** & **[Nerd Fonts](https://github.com/ryanoasis/nerd-fonts)** (SIL Open Font License 1.1 / MIT License) — bundled monospace typeface (`JetBrainsMonoNerdFontMono` v3.4.0).
-- **[Noto Sans Symbols 2](https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2)** (SIL Open Font License 1.1) — bundled Unicode symbol fallback for technical/TUI glyphs.
-- **[Haze](https://github.com/chrisbanes/haze)** by Chris Banes (Apache License 2.0) — hardware-accelerated Compose backdrop blur on Android 12+ with translucent fallback.
-- **[OkHttp](https://square.github.io/okhttp/)**, **Jetpack Compose**, and **Material 3** (Apache License 2.0).
+- [Superlogical Rex](https://www.superlogical.com/rex) — terminal multiplexer and wire protocol
+- [Rexling](https://github.com/shulhi/rexling) (Apache 2.0) & [RexPocket](https://github.com/leizhiyuan/rexpocket) — open-source protocol references
+- [Ghostty (`libghostty-vt`)](https://github.com/ghostty-org/ghostty) (MIT) — terminal emulation and snapshot decoding
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) & [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) (OFL 1.1 / MIT), [Noto Sans Symbols 2](https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2) (OFL 1.1)
+- [Haze](https://github.com/chrisbanes/haze), [OkHttp](https://square.github.io/okhttp/), Jetpack Compose, and Material 3 (Apache 2.0)
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
