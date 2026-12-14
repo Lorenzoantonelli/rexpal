@@ -125,6 +125,14 @@ class TerminalController(
         }
     }
 
+    fun reconnectIfNeeded(force: Boolean = false) {
+        if (closed.get()) return
+        if (force || stream.state.value is StreamState.Error) {
+            control.reconnectIfNeeded(probeIfConnected = false)
+        }
+        stream.reconnect(force = force)
+    }
+
     private suspend fun claimOwnershipSuspend() {
         runCatching {
             val owner = control.ownBlock(sessionId, blockId, take = true)

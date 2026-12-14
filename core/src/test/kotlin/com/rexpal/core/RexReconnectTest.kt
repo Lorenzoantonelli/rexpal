@@ -1,0 +1,307 @@
+package com.rexpal.core
+
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class RexReconnectTest {
+    private fun welcomeFrame(tokenByte: Byte, nonce: Long = 42L): ByteString {
+        val buf = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x81.toByte())
+        buf.put(ByteArray(16) { tokenByte })
+        buf.put(byteArrayOf(0, 0, 0))
+        buf.putInt(60_000)
+        buf.putLong(nonce)
+        return buf.array().toByteString()
+    }
+
+    private fun minimalSnapshotWithLive(text: String): ByteString {
+        val live = text.encodeToByteArray()
+        val bb = ByteBuffer.allocate(10 + 10 + 10 + live.size).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put("GHOSTSNP".encodeToByteArray())
+        bb.putShort(1)
+        // READY (tag 5), len 0
+        bb.putShort(5)
+        bb.putInt(0)
+        bb.putInt(0)
+        // FINISH (tag 6), len 0
+        bb.putShort(6)
+        bb.putInt(0)
+        bb.putInt(0)
+        bb.put(live)
+        return bb.array().toByteString()
+    }
+
+    private fun testTicket(seed: Int): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16) { (seed + it).toByte() })
+
+    private fun controlWebSocketResponse(
+        ticketCounter: AtomicInteger,
+        serverSockets: MutableList<WebSocket>,
+    ): MockResponse =
+        MockResponse().withWebSocketUpgrade(
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    serverSockets.add(webSocket)
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val msg = JSONObject(text)
+                    when (msg.optString("type")) {
+                        "hello" -> {
+                            webSocket.send(
+                                JSONObject()
+                                    .put("type", "welcome")
+                                    .put("api_revision", 19)
+                                    .put("client", JSONObject().put("id", "c1"))
+                                    .put("limits", JSONObject().put("max_message_bytes", 65536))
+                                    .toString(),
+                            )
+                        }
+                        "request" -> {
+                            val id = msg.getString("id")
+                            val method = msg.getString("method")
+                            val payload = when (method) {
+                                "session.bootstrap", "session.list" -> JSONObject().put("sessions", JSONArray())
+                                "data.connect" -> JSONObject()
+                                    .put("ticket", testTicket(ticketCounter.incrementAndGet()))
+                                    .put("expires_in_ms", 60_000)
+                                else -> JSONObject()
+                            }
+                            webSocket.send(
+                                JSONObject()
+                                    .put("type", "response")
+                                    .put("id", id)
+                                    .put("payload", payload)
+                                    .toString(),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+
+    @Test
+    fun streamRecoversAutomaticallyWhenControlReconnectsAndWhenResumedAfterStandby() = runBlocking {
+        val ticketCounter = AtomicInteger(0)
+        val dataConnections = AtomicInteger(0)
+        val rejectResume = AtomicBoolean(false)
+        val receivedVt = CopyOnWriteArrayList<String>()
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/control" -> controlWebSocketResponse(ticketCounter, serverSockets)
+                "/api/data" -> MockResponse().withWebSocketUpgrade(
+                    object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            serverSockets.add(webSocket)
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(code, reason)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                            val raw = bytes.toByteArray()
+                            val opcode = raw[0].toInt() and 0xFF
+                            val seq = dataConnections.incrementAndGet()
+                            if (opcode == 0x02 && rejectResume.get()) {
+                                // Simulate expired resume token after standby -> stream must fall back to openFresh.
+                                webSocket.send(byteArrayOf(0x82.toByte(), 0x01).toByteString())
+                                return
+                            }
+                            webSocket.send(welcomeFrame(tokenByte = seq.toByte()))
+                            if (opcode == 0x01) {
+                                webSocket.send(minimalSnapshotWithLive("fresh-$seq"))
+                            } else {
+                                webSocket.send("resumed-$seq".encodeToByteArray().toByteString())
+                            }
+                        }
+                    },
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        val ep = RexAddressResolver.resolve("http://127.0.0.1:${server.port}").getOrThrow()
+        val canConnect = AtomicBoolean(true)
+        val client = RexControlClient(
+            host = RexHost("h1", "Raspberry", "http://127.0.0.1:${server.port}"),
+            endpoint = ep,
+            canAutoConnect = { canConnect.get() },
+        )
+        val sink = object : TerminalStreamSink {
+            override fun onSnapshotReset() = Unit
+            override fun onSnapshotBytes(bytes: ByteArray, reachedReady: Boolean, reachedFinish: Boolean) = Unit
+            override fun onLiveVtBytes(bytes: ByteArray) {
+                receivedVt.add(bytes.decodeToString())
+            }
+            override fun onApcEvent(event: TerminalApcEvent) = Unit
+        }
+        val stream = RexTerminalStream(client, sessionId = "s1", blockId = "b1", sink = sink)
+
+        try {
+            client.connect()
+            withTimeout(5_000) { client.connectionState.first { it is ConnectionState.Connected } }
+
+            stream.start()
+            withTimeout(5_000) { stream.state.first { it is StreamState.Live } }
+            withTimeout(5_000) {
+                while (!receivedVt.contains("fresh-1")) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+
+            // 1. Standby return with expired resume token: force reconnect tries RESUME, gets Reject, falls back to fresh snapshot.
+            rejectResume.set(true)
+            stream.reconnect(force = true)
+            withTimeout(5_000) {
+                while (!receivedVt.contains("fresh-3")) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+            assertEquals(StreamState.Live, stream.state.value)
+
+            // 2. Control drops for VPN pause -> stream enters Error -> control reconnects -> stream recovers automatically.
+            rejectResume.set(false)
+            canConnect.set(false)
+            client.pauseForVpn()
+            withTimeout(5_000) { stream.state.first { it is StreamState.Error } }
+
+            canConnect.set(true)
+            client.reconnectIfNeeded()
+            withTimeout(5_000) { client.connectionState.first { it is ConnectionState.Connected } }
+            withTimeout(5_000) { stream.state.first { it is StreamState.Live } }
+            withTimeout(5_000) {
+                while (receivedVt.none { it.startsWith("resumed-") }) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+        } finally {
+            stream.close()
+            client.disconnect()
+            serverSockets.forEach { it.close(1000, "test done") }
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun streamRecoversFromExhaustedErrorWhileControlStaysConnected() = runBlocking {
+        val ticketCounter = AtomicInteger(0)
+        val failData = AtomicBoolean(false)
+        val receivedVt = CopyOnWriteArrayList<String>()
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
+        var activeDataSocket: WebSocket? = null
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/control" -> controlWebSocketResponse(ticketCounter, serverSockets)
+                "/api/data" -> if (failData.get()) {
+                    MockResponse().setResponseCode(503)
+                } else {
+                    MockResponse().withWebSocketUpgrade(
+                        object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                serverSockets.add(webSocket)
+                                activeDataSocket = webSocket
+                            }
+
+                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                                webSocket.close(code, reason)
+                            }
+
+                            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                                val opcode = bytes.toByteArray()[0].toInt() and 0xFF
+                                webSocket.send(welcomeFrame(tokenByte = 7))
+                                if (opcode == 0x01) {
+                                    webSocket.send(minimalSnapshotWithLive("initial"))
+                                } else {
+                                    webSocket.send("recovered".encodeToByteArray().toByteString())
+                                }
+                            }
+                        },
+                    )
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        val ep = RexAddressResolver.resolve("http://127.0.0.1:${server.port}").getOrThrow()
+        val client = RexControlClient(
+            host = RexHost("h2", "Raspberry", "http://127.0.0.1:${server.port}"),
+            endpoint = ep,
+        )
+        val sink = object : TerminalStreamSink {
+            override fun onSnapshotReset() = Unit
+            override fun onSnapshotBytes(bytes: ByteArray, reachedReady: Boolean, reachedFinish: Boolean) = Unit
+            override fun onLiveVtBytes(bytes: ByteArray) {
+                receivedVt.add(bytes.decodeToString())
+            }
+            override fun onApcEvent(event: TerminalApcEvent) = Unit
+        }
+        val stream = RexTerminalStream(client, sessionId = "s1", blockId = "b1", sink = sink)
+
+        try {
+            client.connect()
+            withTimeout(5_000) { client.connectionState.first { it is ConnectionState.Connected } }
+
+            stream.start()
+            withTimeout(5_000) { stream.state.first { it is StreamState.Live } }
+            withTimeout(5_000) {
+                while (!receivedVt.contains("initial")) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+
+            // Simulate data stream dropping in standby and exhausting all 3 auto-retries while control remains Connected.
+            failData.set(true)
+            activeDataSocket?.close(1011, "Network dropped in standby")
+            withTimeout(12_000) { stream.state.first { it is StreamState.Error } }
+            assertTrue(client.connectionState.value is ConnectionState.Connected)
+
+            // Network returns and app resumes / user reopens the tab -> reconnect(force = false) recovers from Error.
+            failData.set(false)
+            stream.reconnect(force = false)
+            withTimeout(5_000) { stream.state.first { it is StreamState.Live } }
+            withTimeout(5_000) {
+                while (!receivedVt.contains("recovered")) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+        } finally {
+            stream.close()
+            client.disconnect()
+            serverSockets.forEach { it.close(1000, "test done") }
+            server.shutdown()
+        }
+    }
+}

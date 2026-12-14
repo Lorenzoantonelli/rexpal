@@ -1,5 +1,6 @@
 package com.rexpal.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -61,6 +63,7 @@ class RexControlClient(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val reqCounter = AtomicLong(0L)
+    private val socketGen = AtomicLong(0L)
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
 
@@ -68,6 +71,7 @@ class RexControlClient(
     @Volatile private var reconnectToken: String? = null
     @Volatile private var serverInfo: ServerInfo? = null
     @Volatile private var reconnectJob: Job? = null
+    @Volatile private var probeJob: Job? = null
     private val attachedSessions = ConcurrentHashMap.newKeySet<String>()
 
     private data class WriteItem(
@@ -137,12 +141,21 @@ class RexControlClient(
         openSocket(attempt = 1)
     }
 
+    private fun dropSocket(closeCode: Int? = null, reason: String = ""): Long {
+        val gen = socketGen.incrementAndGet()
+        val prev = socket
+        socket = null
+        if (closeCode != null) prev?.close(closeCode, reason) else prev?.cancel()
+        return gen
+    }
+
     fun pauseForVpn() {
         if (closed.get()) return
         reconnectJob?.cancel()
         reconnectJob = null
-        socket?.cancel()
-        socket = null
+        probeJob?.cancel()
+        probeJob = null
+        dropSocket()
         failAllPending(IllegalStateException("Tailscale VPN is off"))
         _connectionState.value = ConnectionState.WaitingForVpn
     }
@@ -150,10 +163,10 @@ class RexControlClient(
     fun disconnect() {
         closed.set(true)
         reconnectJob?.cancel()
+        probeJob?.cancel()
         writeQueue.close()
         failAllPending(IllegalStateException("Client disconnected"))
-        socket?.close(1000, "User disconnected")
-        socket = null
+        dropSocket(1000, "User disconnected")
         _connectionState.value = ConnectionState.Disconnected
         scope.cancel()
     }
@@ -166,7 +179,43 @@ class RexControlClient(
         }
         started.set(true)
         reconnectJob?.cancel()
+        reconnectJob = null
+        probeJob?.cancel()
+        probeJob = null
         openSocket(attempt = 1)
+    }
+
+    fun reconnectIfNeeded(probeIfConnected: Boolean = false) {
+        if (closed.get()) return
+        if (!canAutoConnect()) {
+            pauseForVpn()
+            return
+        }
+        when (val st = _connectionState.value) {
+            is ConnectionState.Error -> if (!st.isAuthDenied) retryNow()
+            ConnectionState.Disconnected,
+            ConnectionState.WaitingForVpn,
+            is ConnectionState.Reconnecting -> retryNow()
+            is ConnectionState.Connected -> if (probeIfConnected && probeJob?.isActive != true) {
+                val probedWs = socket ?: return retryNow()
+                probeJob = scope.launch {
+                    val alive = withTimeoutOrNull(4_000L) {
+                        try {
+                            call("session.list")
+                            true
+                        } catch (_: RexRpcException) {
+                            true // RPC reply proves transport is alive.
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } ?: false
+                    if (!alive && !closed.get() && socket === probedWs) retryNow()
+                }
+            }
+            ConnectionState.Connecting -> Unit
+        }
     }
 
     fun enqueueWrite(sessionId: String, blockId: String, text: String) {
@@ -186,7 +235,9 @@ class RexControlClient(
             pauseForVpn()
             return
         }
-        socket?.cancel()
+        probeJob?.cancel()
+        probeJob = null
+        val gen = dropSocket()
         _connectionState.value = if (attempt <= 1) {
             ConnectionState.Connecting
         } else {
@@ -201,7 +252,14 @@ class RexControlClient(
         val ws = httpClient.newWebSocket(
             req,
             object : WebSocketListener() {
+                private var welcomed = false
+
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (socketGen.get() != gen || closed.get()) {
+                        webSocket.cancel()
+                        return
+                    }
+                    socket = webSocket
                     val hello = JSONObject()
                         .put("type", "hello")
                         .put("api_revision", CLIENT_API_MAX)
@@ -219,16 +277,20 @@ class RexControlClient(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (socketGen.get() != gen || closed.get()) return
                     val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (msg.optString("type")) {
-                        "welcome" -> handleWelcome(msg)
+                        "welcome" -> {
+                            welcomed = true
+                            handleWelcome(msg)
+                        }
                         "response" -> handleResponse(msg)
                         "event" -> handleEvent(msg)
                     }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (socket !== webSocket) return
+                    if (socketGen.get() != gen || closed.get()) return
                     val httpCode = response?.code
                     val errMsg = when {
                         httpCode == 403 -> "Access refused by Rex server (403). Check Tailscale identity or server permissions."
@@ -241,7 +303,7 @@ class RexControlClient(
                     if (httpCode == 403) {
                         _connectionState.value = ConnectionState.Error(errMsg, isAuthDenied = true)
                     } else {
-                        scheduleReconnect(attempt + 1, errMsg)
+                        scheduleReconnect(if (welcomed) 1 else attempt + 1, errMsg)
                     }
                 }
 
@@ -250,19 +312,23 @@ class RexControlClient(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (socket !== webSocket) return
+                    if (socketGen.get() != gen || closed.get()) return
                     failAllPending(IllegalStateException("WebSocket closed ($code): $reason"))
                     if (!closed.get()) {
                         if (code == 1000) {
                             _connectionState.value = ConnectionState.Disconnected
                         } else {
-                            scheduleReconnect(attempt + 1, reason.ifBlank { "Closed ($code)" })
+                            scheduleReconnect(if (welcomed) 1 else attempt + 1, reason.ifBlank { "Closed ($code)" })
                         }
                     }
                 }
             },
         )
-        socket = ws
+        if (socketGen.get() == gen && !closed.get()) {
+            socket = ws
+        } else {
+            ws.cancel()
+        }
     }
 
     private fun scheduleReconnect(nextAttempt: Int, reason: String?) {

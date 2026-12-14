@@ -57,6 +57,7 @@ import com.rexpal.ui.theme.RexPalTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: RexPalViewModel by viewModels()
+    private var wentToBackground = false
 
     private fun hideSoftKeyboard() {
         currentFocus?.clearFocus()
@@ -66,7 +67,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshTailscaleStatus()
+        val returning = wentToBackground
+        wentToBackground = false
+        viewModel.onAppResumed(returningFromBackground = returning)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            wentToBackground = true
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -83,8 +83,27 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     private fun isTailscalePaused(status: TailscaleStatus): Boolean =
         status.appInstalled && !status.vpnActive
 
-    fun refreshTailscaleStatus() {
+    fun refreshTailscaleStatus(): TailscaleStatus {
+        val current = TailscaleDetector.currentStatus(getApplication())
         manualTailscaleRefresh.tryEmit(Unit)
+        return current
+    }
+
+    fun onAppResumed(returningFromBackground: Boolean) {
+        val status = refreshTailscaleStatus()
+        val paused = isTailscalePaused(status)
+        if (returningFromBackground) {
+            for (client in clients.values) {
+                if (client.isTailscale && paused) {
+                    client.pauseForVpn()
+                } else {
+                    client.reconnectIfNeeded(probeIfConnected = true)
+                }
+            }
+            _paneControllers.value.values.forEach { it.reconnectIfNeeded(force = true) }
+        } else {
+            _paneControllers.value.values.forEach { it.reconnectIfNeeded(force = false) }
+        }
     }
 
     private val clients = ConcurrentHashMap<String, RexControlClient>()
@@ -132,12 +151,17 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             tailscaleStatus.collect { status ->
                 val paused = isTailscalePaused(status)
                 for (client in clients.values) {
-                    if (!client.isTailscale) continue
-                    if (paused) {
+                    if (client.isTailscale && paused) {
                         client.pauseForVpn()
-                    } else if (client.connectionState.value is ConnectionState.WaitingForVpn) {
-                        client.retryNow()
+                    } else if (!paused) {
+                        val st = client.connectionState.value
+                        if (st is ConnectionState.WaitingForVpn || (status.vpnActive && st is ConnectionState.Error && !st.isAuthDenied)) {
+                            client.retryNow()
+                        }
                     }
+                }
+                if (status.vpnActive) {
+                    _paneControllers.value.values.forEach { it.reconnectIfNeeded(force = false) }
                 }
             }
         }
@@ -273,7 +297,9 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         }
         val nextTarget = ActiveTerminalTarget(hostId, sessionId, windowId, blockId)
         _activeTarget.value = nextTarget
+        client.reconnectIfNeeded()
         syncActiveWindowControllers(nextTarget, _zoomedBlockId.value)
+        _paneControllers.value.values.forEach { it.reconnectIfNeeded() }
         _currentScreen.value = AppScreen.TERMINAL
     }
 
@@ -608,8 +634,8 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     fun setAlwaysShowQuickKeys(enabled: Boolean) = prefs.updateSettings { it.copy(alwaysShowQuickKeys = enabled) }
 
     fun refreshAllHosts() {
-        refreshTailscaleStatus()
-        val paused = isTailscalePaused(tailscaleStatus.value)
+        val status = refreshTailscaleStatus()
+        val paused = isTailscalePaused(status)
         val currentClients = clients.values.toList()
         if (currentClients.isEmpty()) return
         currentClients.forEach { client ->

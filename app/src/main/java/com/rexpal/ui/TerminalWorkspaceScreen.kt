@@ -713,23 +713,50 @@ fun TerminalWorkspaceScreen(
                     StreamState.Live, StreamState.Idle -> null
                 }
                 if (statusBanner != null) {
+                    val isError = streamState is StreamState.Error
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 12.dp)
+                            .padding(top = 12.dp, start = 16.dp, end = 16.dp)
                             .frostedOverlay(
                                 hazeState = terminalHaze,
                                 baseColor = chromeSurface,
                                 isDark = palette.isDark,
                                 shape = RoundedCornerShape(999.dp),
+                            )
+                            .then(
+                                if (isError) {
+                                    Modifier.clickable {
+                                        haptics.tap()
+                                        controller.reconnectIfNeeded(force = true)
+                                    }
+                                } else {
+                                    Modifier
+                                },
                             ),
                     ) {
-                        Text(
-                            text = statusBanner,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = chromeOnSurface,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
+                        ) {
+                            Text(
+                                text = statusBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = chromeOnSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (isError) {
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "Retry",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                 }
 
