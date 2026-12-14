@@ -787,7 +787,12 @@ fun AboutScreen(
                                     painter = painterResource(id = R.mipmap.ic_launcher_background),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = 1.45f
+                                            scaleY = 1.45f
+                                        },
                                 )
                                 Image(
                                     painter = painterResource(id = R.mipmap.ic_launcher_foreground),
