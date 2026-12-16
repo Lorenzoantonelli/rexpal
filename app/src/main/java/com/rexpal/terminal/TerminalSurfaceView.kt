@@ -35,7 +35,37 @@ data class TextSelection(
     val startCol: Int,
     val endRow: Int,
     val endCol: Int,
-)
+) {
+    fun normalized(): TextSelection =
+        if (startRow > endRow || (startRow == endRow && startCol > endCol)) {
+            TextSelection(endRow, endCol, startRow, startCol)
+        } else {
+            this
+        }
+
+    fun contains(row: Int, col: Int): Boolean {
+        val n = normalized()
+        if (row < n.startRow || row > n.endRow) return false
+        if (row == n.startRow && col < n.startCol) return false
+        if (row == n.endRow && col > n.endCol) return false
+        return true
+    }
+
+    fun shiftedBy(deltaRows: Int, rowCount: Int): TextSelection? {
+        if (deltaRows == 0) return this
+        if (rowCount <= 0) return null
+        val n = normalized()
+        val r0 = n.startRow + deltaRows
+        val r1 = n.endRow + deltaRows
+        if (r1 < 0 || r0 >= rowCount) return null
+        return TextSelection(
+            startRow = r0.coerceIn(0, rowCount - 1),
+            startCol = if (r0 < 0) 0 else n.startCol,
+            endRow = r1.coerceIn(0, rowCount - 1),
+            endCol = if (r1 >= rowCount) Int.MAX_VALUE else n.endCol,
+        )
+    }
+}
 
 class TerminalSurfaceView(context: Context) : View(context) {
     private val typefaces = TerminalFontLoader.loadTypefaces(context)
@@ -48,6 +78,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private val decorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val selectionPaint = Paint()
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private var frame: TerminalFrame? = null
@@ -72,9 +103,16 @@ class TerminalSurfaceView(context: Context) : View(context) {
         SWIPE_BACK,
     }
 
+    private enum class SelectionDragTarget {
+        NONE,
+        START,
+        END,
+    }
+
     private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var selection: TextSelection? = null
-    private var isDraggingSelection = false
+    private var selectionDragTarget = SelectionDragTarget.NONE
+    private var handleDragOffsetY = 0f
     private var scrollAccumY = 0f
     private var upwardScrollDragPx = 0f
     private var dismissedImeThisGesture = false
@@ -125,6 +163,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
         isFocusableInTouchMode = true
         sidePaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6f, resources.displayMetrics)
         topPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 4f, resources.displayMetrics)
+        selectionPaint.color = palette.selectionBg
+        handlePaint.color = palette.cursor
         measureFontMetrics()
     }
 
@@ -144,9 +184,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
         }
         if (palette != newPalette) {
             palette = newPalette
-            selectionPaint.color = newPalette.selectionBg
             changed = true
         }
+        selectionPaint.color = newPalette.selectionBg
+        handlePaint.color = newPalette.cursor
         if (cursorShape != newCursorShape) {
             cursorShape = newCursorShape
             changed = true
@@ -160,7 +201,26 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     fun updateFrame(newFrame: TerminalFrame?) {
+        val prevFrame = frame
         frame = newFrame
+        val sel = selection
+        if (sel != null) {
+            if (newFrame == null || (prevFrame != null && (newFrame.cols != prevFrame.cols || newFrame.rows != prevFrame.rows))) {
+                clearSelection()
+            } else if (prevFrame != null && prevFrame.scrollOffset != newFrame.scrollOffset) {
+                val shifted = sel.shiftedBy(prevFrame.scrollOffset - newFrame.scrollOffset, newFrame.rows)
+                if (shifted == null) {
+                    clearSelection()
+                } else {
+                    val maxCol = (newFrame.cols - 1).coerceAtLeast(0)
+                    selection = shifted.copy(
+                        startCol = shifted.startCol.coerceAtMost(maxCol),
+                        endCol = shifted.endCol.coerceAtMost(maxCol),
+                    )
+                    notifySelectionText()
+                }
+            }
+        }
         val nowScrolled = newFrame?.isScrolledBack == true
         if (wasScrolledBack && !nowScrolled) {
             haptics?.tick()
@@ -170,6 +230,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     fun clearSelection() {
+        selectionDragTarget = SelectionDragTarget.NONE
         if (selection != null) {
             selection = null
             onSelectionChanged?.invoke(null)
@@ -344,7 +405,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 distanceX: Float,
                 distanceY: Float,
             ): Boolean {
-                if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || isDraggingSelection) return false
+                if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || selectionDragTarget != SelectionDragTarget.NONE) return false
                 // Finger dragging down (distanceY < 0) scrolls up into earlier output: dismiss keyboard like chat apps.
                 if (distanceY < 0f && abs(distanceY) > abs(distanceX)) {
                     upwardScrollDragPx += -distanceY
@@ -368,7 +429,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 velocityX: Float,
                 velocityY: Float,
             ): Boolean {
-                if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || isDraggingSelection) return false
+                if (twoFingerMode != TwoFingerMode.NONE || scaleDetector.isInProgress || selectionDragTarget != SelectionDragTarget.NONE) return false
                 if (abs(velocityY) > abs(velocityX) * 1.2f) {
                     lastFlingY = 0
                     scroller.fling(0, 0, 0, (-velocityY).roundToInt(), 0, 0, -50_000, 50_000)
@@ -388,7 +449,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     return
                 }
                 selectWordAt(col, row)
-                isDraggingSelection = true
+                selectionDragTarget = SelectionDragTarget.END
+                handleDragOffsetY = 0f
             }
         },
     )
@@ -429,6 +491,20 @@ class TerminalSurfaceView(context: Context) : View(context) {
             downRawY = event.rawY
             swipeVelocityTracker?.recycle()
             swipeVelocityTracker = null
+
+            val hit = hitTestSelectionHandle(event.x, event.y)
+            if (hit != SelectionDragTarget.NONE) {
+                val norm = selection?.normalized()
+                if (norm != null) {
+                    selection = norm
+                    selectionDragTarget = hit
+                    val targetRow = if (hit == SelectionDragTarget.START) norm.startRow else norm.endRow
+                    handleDragOffsetY = (topPaddingPx + (targetRow + 0.5f) * cellHeight) - event.y
+                    singleFingerMode = SingleFingerMode.TERMINAL
+                    haptics?.tick()
+                    return true
+                }
+            }
         }
 
         if (event.pointerCount >= 2) {
@@ -511,13 +587,17 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
         scaleDetector.onTouchEvent(event)
 
-        if (isDraggingSelection) {
+        if (selectionDragTarget != SelectionDragTarget.NONE) {
             singleFingerMode = SingleFingerMode.TERMINAL
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
-                    val (col, row) = pixelToCell(event.x, event.y)
+                    val (col, row) = pixelToCell(event.x, event.y + handleDragOffsetY)
                     selection?.let { sel ->
-                        val next = sel.copy(endRow = row, endCol = col)
+                        val next = when (selectionDragTarget) {
+                            SelectionDragTarget.START -> sel.copy(startRow = row, startCol = col)
+                            SelectionDragTarget.END -> sel.copy(endRow = row, endCol = col)
+                            SelectionDragTarget.NONE -> sel
+                        }
                         if (next != sel) {
                             selection = next
                             haptics?.tick()
@@ -528,8 +608,21 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    isDraggingSelection = false
-                    notifySelectionText()
+                    selectionDragTarget = SelectionDragTarget.NONE
+                    handleDragOffsetY = 0f
+                    val norm = selection?.normalized()
+                    val text = if (norm != null && frame != null) {
+                        frame!!.extractRangeText(norm.startRow, norm.startCol, norm.endRow, norm.endCol)
+                    } else {
+                        ""
+                    }
+                    if (text.isBlank()) {
+                        clearSelection()
+                    } else {
+                        selection = norm
+                        notifySelectionText()
+                        invalidate()
+                    }
                     return true
                 }
             }
@@ -641,15 +734,42 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private fun selectWordAt(col: Int, row: Int) {
         val f = frame ?: return
         val line = f.extractRowText(row)
-        if (line.isEmpty()) return
-        val clamped = col.coerceIn(0, (line.length - 1).coerceAtLeast(0))
-        var start = clamped
-        var end = clamped
+        if (col !in line.indices || line[col].isWhitespace()) {
+            selection = TextSelection(row, col, row, col)
+            notifySelectionText()
+            invalidate()
+            return
+        }
+        var start = col
+        var end = col
         while (start > 0 && !line[start - 1].isWhitespace()) start--
         while (end < line.lastIndex && !line[end + 1].isWhitespace()) end++
         selection = TextSelection(row, start, row, end)
         notifySelectionText()
         invalidate()
+    }
+
+    private fun handleKnobCenter(row: Int, col: Int, isEnd: Boolean): Pair<Float, Float> {
+        val x = sidePaddingPx + (if (isEnd) col + 1 else col) * cellWidth
+        val knobR = dp(6f)
+        val top = topPaddingPx + row * cellHeight
+        val bottom = top + cellHeight
+        val y = if (bottom + knobR * 2f <= height) bottom + knobR else (top - knobR).coerceAtLeast(knobR)
+        return x.coerceIn(knobR, (width - knobR).coerceAtLeast(knobR)) to y
+    }
+
+    private fun hitTestSelectionHandle(x: Float, y: Float): SelectionDragTarget {
+        val norm = selection?.normalized() ?: return SelectionDragTarget.NONE
+        val hitRadius = dp(28f)
+        val (sx, sy) = handleKnobCenter(norm.startRow, norm.startCol, isEnd = false)
+        val (ex, ey) = handleKnobCenter(norm.endRow, norm.endCol, isEnd = true)
+        val startDist = hypot(x - sx, y - sy)
+        val endDist = hypot(x - ex, y - ey)
+        return when {
+            startDist <= hitRadius && startDist <= endDist -> SelectionDragTarget.START
+            endDist <= hitRadius -> SelectionDragTarget.END
+            else -> SelectionDragTarget.NONE
+        }
     }
 
     private fun notifySelectionText() {
@@ -686,7 +806,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     val left = sidePaddingPx + c * cellWidth
                     canvas.drawRect(left, top, left + cellWidth + 0.5f, bottom + 0.5f, bgPaint)
                 }
-                if (sel != null && isSelected(sel, r, c)) {
+                if (sel != null && sel.contains(r, c)) {
                     val left = sidePaddingPx + c * cellWidth
                     canvas.drawRect(left, top, left + cellWidth + 0.5f, bottom, selectionPaint)
                 }
@@ -790,19 +910,21 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 }
             }
         }
-    }
-
-    private fun isSelected(sel: TextSelection, row: Int, col: Int): Boolean {
-        var r0 = sel.startRow
-        var c0 = sel.startCol
-        var r1 = sel.endRow
-        var c1 = sel.endCol
-        if (r0 > r1 || (r0 == r1 && c0 > c1)) {
-            r0 = sel.endRow; c0 = sel.endCol; r1 = sel.startRow; c1 = sel.startCol
+        // 5. Draggable selection handles
+        if (sel != null) {
+            val norm = sel.normalized()
+            val stemW = dp(2f)
+            val knobR = dp(6f)
+            fun drawHandle(row: Int, col: Int, isEnd: Boolean) {
+                val x = sidePaddingPx + (if (isEnd) col + 1 else col) * cellWidth
+                val top = topPaddingPx + row * cellHeight
+                val bottom = top + cellHeight
+                canvas.drawRect(x - stemW / 2f, top, x + stemW / 2f, bottom, handlePaint)
+                val (cx, cy) = handleKnobCenter(row, col, isEnd)
+                canvas.drawCircle(cx, cy, knobR, handlePaint)
+            }
+            drawHandle(norm.startRow, norm.startCol, isEnd = false)
+            drawHandle(norm.endRow, norm.endCol, isEnd = true)
         }
-        if (row < r0 || row > r1) return false
-        if (row == r0 && col < c0) return false
-        if (row == r1 && col > c1) return false
-        return true
     }
 }

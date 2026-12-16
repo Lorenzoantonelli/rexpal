@@ -218,7 +218,12 @@ fun TerminalWorkspaceScreen(
     var armedCloseBlockId by remember { mutableStateOf<String?>(null) }
     var longPressedUrl by remember { mutableStateOf<String?>(null) }
     var selectedText by remember { mutableStateOf<String?>(null) }
+    var selectionSurfaceRef by remember { mutableStateOf<TerminalSurfaceView?>(null) }
     var activeSurfaceRef by remember { mutableStateOf<TerminalSurfaceView?>(null) }
+
+    LaunchedEffect(activeBlockId) {
+        selectionSurfaceRef?.clearSelection()
+    }
 
     fun dismissKeyboard() {
         activeSurfaceRef?.hideKeyboard()
@@ -332,174 +337,226 @@ fun TerminalWorkspaceScreen(
                 .imePadding(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            var dragY = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { dragY = 0f },
-                                onVerticalDrag = { _, dy ->
-                                    dragY += dy
-                                    if (dragY > 44f) {
-                                        dragY = 0f
-                                        haptics.switchPane()
-                                        showWorkspaceSheet = true
-                                    }
-                                },
-                            )
-                        }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showBackButton) {
-                        IconButton(
-                            onClick = {
-                                dismissKeyboard()
-                                haptics.tap()
-                                if (swipeBackState != null) {
-                                    swipeBackState.dismiss()
-                                } else {
-                                    onBack()
-                                }
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back to Hub",
-                                tint = chrome.onSurface,
-                            )
-                        }
-                    } else if (onToggleSidebar != null) {
+                val activeSelection = selectedText
+                if (activeSelection != null) {
+                    val lineCount = activeSelection.count { it == '\n' } + 1
+                    val selectionLabel = if (lineCount > 1) {
+                        "$lineCount lines"
+                    } else {
+                        "${activeSelection.length} ${if (activeSelection.length == 1) "char" else "chars"}"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(chrome.surfaceContainerHigh)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         IconButton(
                             onClick = {
                                 haptics.tick()
-                                onToggleSidebar()
+                                selectionSurfaceRef?.clearSelection()
                             },
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
-                                imageVector = if (isSidebarExpanded) {
-                                    Icons.AutoMirrored.Rounded.MenuOpen
-                                } else {
-                                    Icons.Rounded.Menu
-                                },
-                                contentDescription = if (isSidebarExpanded) "Collapse sidebar" else "Show sidebar",
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear selection",
                                 tint = chrome.onSurface,
                             )
                         }
-                    } else {
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    val streamDesc = when (streamState) {
-                        StreamState.Live -> "Live"
-                        StreamState.Connecting, StreamState.LoadingSnapshot, is StreamState.Reconnecting -> "Connecting"
-                        StreamState.PaneClosed, is StreamState.Error, StreamState.Idle -> "Disconnected"
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable(onClickLabel = "Tabs and actions") {
-                                haptics.tap()
-                                showWorkspaceSheet = true
-                            }
-                            .padding(horizontal = 8.dp),
-                    ) {
-                        PaneMap(
-                            panes = tiledPanes,
-                            focusedBlockId = activeBlockId,
-                            modifier = Modifier.semantics { contentDescription = "Stream status: $streamDesc" },
+                        Text(
+                            text = selectionLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = chrome.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f, fill = false)) {
-                            Text(
-                                text = (if (hasSplits) activePane?.displayTitle else null) ?: window?.displayTitle ?: "Terminal",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = chrome.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val position = when {
-                                hasSplits -> "Pane ${activePaneIndex + 1} of ${tiledPanes.size}"
-                                session != null && session.windows.size > 1 -> {
-                                    val tabIndex = session.windows.indexOfFirst { it.windowId == window?.windowId }
-                                    if (tabIndex >= 0) "Tab ${tabIndex + 1} of ${session.windows.size}" else null
-                                }
-                                else -> null
+                        TextButton(
+                            onClick = {
+                                copyToClipboard(context, activeSelection)
+                                haptics.confirm()
+                                onCopiedToast("Copied selection")
+                                selectionSurfaceRef?.clearSelection()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).padding(end = 4.dp),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy")
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                var dragY = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { dragY = 0f },
+                                    onVerticalDrag = { _, dy ->
+                                        dragY += dy
+                                        if (dragY > 44f) {
+                                            dragY = 0f
+                                            haptics.switchPane()
+                                            showWorkspaceSheet = true
+                                        }
+                                    },
+                                )
                             }
-                            val sub = listOfNotNull(position, session?.displayTitle).joinToString(" in ")
-                            if (sub.isNotEmpty()) {
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showBackButton) {
+                            IconButton(
+                                onClick = {
+                                    dismissKeyboard()
+                                    haptics.tap()
+                                    if (swipeBackState != null) {
+                                        swipeBackState.dismiss()
+                                    } else {
+                                        onBack()
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back to Hub",
+                                    tint = chrome.onSurface,
+                                )
+                            }
+                        } else if (onToggleSidebar != null) {
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onToggleSidebar()
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isSidebarExpanded) {
+                                        Icons.AutoMirrored.Rounded.MenuOpen
+                                    } else {
+                                        Icons.Rounded.Menu
+                                    },
+                                    contentDescription = if (isSidebarExpanded) "Collapse sidebar" else "Show sidebar",
+                                    tint = chrome.onSurface,
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.width(8.dp))
+                        }
+
+                        val streamDesc = when (streamState) {
+                            StreamState.Live -> "Live"
+                            StreamState.Connecting, StreamState.LoadingSnapshot, is StreamState.Reconnecting -> "Connecting"
+                            StreamState.PaneClosed, is StreamState.Error, StreamState.Idle -> "Disconnected"
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable(onClickLabel = "Tabs and actions") {
+                                    haptics.tap()
+                                    showWorkspaceSheet = true
+                                }
+                                .padding(horizontal = 8.dp),
+                        ) {
+                            PaneMap(
+                                panes = tiledPanes,
+                                focusedBlockId = activeBlockId,
+                                modifier = Modifier.semantics { contentDescription = "Stream status: $streamDesc" },
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
                                 Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = chrome.onSurfaceVariant,
+                                    text = (if (hasSplits) activePane?.displayTitle else null) ?: window?.displayTitle ?: "Terminal",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = chrome.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val position = when {
+                                    hasSplits -> "Pane ${activePaneIndex + 1} of ${tiledPanes.size}"
+                                    session != null && session.windows.size > 1 -> {
+                                        val tabIndex = session.windows.indexOfFirst { it.windowId == window?.windowId }
+                                        if (tabIndex >= 0) "Tab ${tabIndex + 1} of ${session.windows.size}" else null
+                                    }
+                                    else -> null
+                                }
+                                val sub = listOfNotNull(position, session?.displayTitle).joinToString(" in ")
+                                if (sub.isNotEmpty()) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = chrome.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = chrome.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 2.dp).size(18.dp),
+                            )
+                        }
+
+                        if (hasSplits) {
+                            IconButton(
+                                onClick = {
+                                    haptics.switchPane()
+                                    onToggleZoom(activeBlockId)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (isZoomed) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                    contentDescription = if (isZoomed) "Show all splits" else "Zoom pane full screen",
+                                    tint = chrome.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = chrome.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 2.dp).size(18.dp),
-                        )
-                    }
 
-                    if (hasSplits) {
                         IconButton(
                             onClick = {
-                                haptics.switchPane()
-                                onToggleZoom(activeBlockId)
+                                haptics.confirm()
+                                if (isOwned) controller.releaseOwnership() else controller.takeOwnership()
                             },
                         ) {
+                            Crossfade(isOwned, label = "owner") { owned ->
+                                Icon(
+                                    imageVector = if (owned) Icons.Outlined.Smartphone else Icons.Outlined.DesktopMac,
+                                    contentDescription = if (owned) {
+                                        "Terminal sized for phone. Tap to release control to desk."
+                                    } else {
+                                        "Terminal sized for desk. Tap to take over on phone."
+                                    },
+                                    tint = chrome.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                haptics.tap()
+                                filePicker.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.size(48.dp),
+                        ) {
                             Icon(
-                                imageVector = if (isZoomed) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                                contentDescription = if (isZoomed) "Show all splits" else "Zoom pane full screen",
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = "Upload file or image",
                                 tint = chrome.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            haptics.confirm()
-                            if (isOwned) controller.releaseOwnership() else controller.takeOwnership()
-                        },
-                    ) {
-                        Crossfade(isOwned, label = "owner") { owned ->
-                            Icon(
-                                imageVector = if (owned) Icons.Outlined.Smartphone else Icons.Outlined.DesktopMac,
-                                contentDescription = if (owned) {
-                                    "Terminal sized for phone. Tap to release control to desk."
-                                } else {
-                                    "Terminal sized for desk. Tap to take over on phone."
-                                },
-                                tint = chrome.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            haptics.tap()
-                            filePicker.launch(arrayOf("*/*"))
-                        },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AttachFile,
-                            contentDescription = "Upload file or image",
-                            tint = chrome.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
                 if (uploadProgress != null) {
@@ -566,7 +623,18 @@ fun TerminalWorkspaceScreen(
                                         onFontSizeChange(next)
                                     },
                                     onLinkLongPressed = { url -> longPressedUrl = url },
-                                    onSelectionChanged = { txt -> selectedText = txt },
+                                    onSelectionChanged = { view, txt ->
+                                        if (txt != null) {
+                                            if (selectionSurfaceRef != null && selectionSurfaceRef !== view) {
+                                                selectionSurfaceRef?.clearSelection()
+                                            }
+                                            selectionSurfaceRef = view
+                                            selectedText = txt
+                                        } else if (selectionSurfaceRef === view || selectionSurfaceRef == null) {
+                                            selectionSurfaceRef = null
+                                            selectedText = null
+                                        }
+                                    },
                                     consumeModifiers = { consumeModifiers() },
                                     closeOverlay = {
                                         androidx.compose.animation.AnimatedVisibility(
@@ -677,53 +745,6 @@ fun TerminalWorkspaceScreen(
                                 color = chrome.onSurface,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
-                        }
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = selectedText != null,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.frostedOverlay(
-                                hazeState = terminalHaze,
-                                baseColor = chrome.primaryContainer,
-                                isDark = palette.isDark,
-                            ),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        val txt = selectedText.orEmpty()
-                                        if (txt.isNotEmpty()) {
-                                            copyToClipboard(context, txt)
-                                            haptics.confirm()
-                                            onCopiedToast("Copied selection")
-                                        }
-                                        activeSurfaceRef?.clearSelection()
-                                    },
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Copy")
-                                }
-                                IconButton(
-                                    onClick = {
-                                        haptics.tick()
-                                        activeSurfaceRef?.clearSelection()
-                                    },
-                                    modifier = Modifier.size(44.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear selection", modifier = Modifier.size(18.dp))
-                                }
-                            }
                         }
                     }
 
@@ -1032,7 +1053,7 @@ private fun TerminalPaneTile(
     onSplitCommit: (SplitDirection) -> Unit,
     onFontSizeChanged: (Float) -> Unit,
     onLinkLongPressed: (String) -> Unit,
-    onSelectionChanged: (String?) -> Unit,
+    onSelectionChanged: (TerminalSurfaceView, String?) -> Unit,
     consumeModifiers: () -> Pair<Boolean, Boolean>,
     bounds: RectFraction,
     onBoundsSettled: () -> Unit,
@@ -1100,7 +1121,7 @@ private fun TerminalPaneTile(
                     view.onSplitGesturePreview = onSplitPreview
                     view.onSplitGestureCommit = onSplitCommit
                     view.onLinkLongPressed = onLinkLongPressed
-                    view.onSelectionChanged = onSelectionChanged
+                    view.onSelectionChanged = { txt -> onSelectionChanged(view, txt) }
                     view.onTouchInteraction = onTouchInteraction
                     view.onSwipeBackDrag = onSwipeBackDrag
                     view.onSwipeBackEnd = onSwipeBackEnd
@@ -1131,6 +1152,8 @@ private fun TerminalPaneTile(
                 view.onDoubleTapZoom = onDoubleTapZoom
                 view.onSplitGesturePreview = onSplitPreview
                 view.onSplitGestureCommit = onSplitCommit
+                view.onLinkLongPressed = onLinkLongPressed
+                view.onSelectionChanged = { txt -> onSelectionChanged(view, txt) }
                 view.onTouchInteraction = onTouchInteraction
                 view.onSwipeBackDrag = onSwipeBackDrag
                 view.onSwipeBackEnd = onSwipeBackEnd
