@@ -1,7 +1,10 @@
 <resources>
-    <style name="Theme.RexPal" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.RexPal.Base" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <style name="Theme.RexPal" parent="Theme.RexPal.Base" />
 </resources>

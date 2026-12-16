@@ -1,9 +1,14 @@
 package com.rexpal.ui
 
+import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
@@ -904,14 +910,18 @@ private fun HostState(
     onNewSession: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (connection == ConnectionState.Connecting || connection is ConnectionState.Reconnecting) {
+        ConnectingSessionSkeleton(modifier = modifier)
+        return
+    }
     val isError = connection is ConnectionState.Error
     val (message, action) = when (connection) {
         ConnectionState.WaitingForVpn -> "Tailscale is off" to ("Open Tailscale" to onOpenTailscale)
         is ConnectionState.Error -> humanizeConnectionError(connection.message) to ("Retry" to onRetry)
-        ConnectionState.Connecting, is ConnectionState.Reconnecting -> "Connecting…" to null
         ConnectionState.Disconnected -> "Disconnected" to ("Connect" to onRetry)
         is ConnectionState.Connected ->
             if (filter == HubFilter.ALL) "No sessions yet" to ("Start session" to onNewSession) else "Nothing running" to null
+        ConnectionState.Connecting, is ConnectionState.Reconnecting -> return
     }
     HubGroup(modifier = modifier) {
         Row(
@@ -928,6 +938,51 @@ private fun HostState(
                 modifier = Modifier.weight(1f),
             )
             if (action != null) TextButton(onClick = action.second) { Text(action.first) }
+        }
+    }
+}
+
+private val SkeletonRowWidths = listOf(116.dp to 72.dp, 92.dp to 108.dp, 134.dp to 60.dp)
+
+@Composable
+private fun ConnectingSessionSkeleton(modifier: Modifier = Modifier) {
+    val alpha = if (ValueAnimator.areAnimatorsEnabled()) {
+        val transition = rememberInfiniteTransition(label = "hub_skeleton")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "hub_skeleton_alpha",
+        ).value
+    } else {
+        0.7f
+    }
+    val barColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = alpha)
+    val barShape = MaterialTheme.shapes.extraSmall
+
+    HubGroup(
+        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = "Connecting to host" },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(88.dp, 14.dp).background(barColor, barShape))
+        }
+        Column(modifier = Modifier.padding(bottom = 6.dp)) {
+            for ((titleWidth, subtitleWidth) in SkeletonRowWidths) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(PaneMapSize).background(barColor, RoundedCornerShape(20)))
+                    Spacer(Modifier.width(14.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(titleWidth, 14.dp).background(barColor, barShape))
+                        Box(Modifier.size(subtitleWidth, 11.dp).background(barColor.copy(alpha = alpha * 0.7f), barShape))
+                    }
+                }
+            }
         }
     }
 }
