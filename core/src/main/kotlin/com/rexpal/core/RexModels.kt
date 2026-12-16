@@ -133,7 +133,13 @@ data class HostSnapshot(
     val endpoint: ResolvedEndpoint?,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val sessions: List<SessionInfo> = emptyList(),
-)
+) {
+    val listsSessions: Boolean
+        get() = connectionState is ConnectionState.Connected || (
+            sessions.isNotEmpty() &&
+                (connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Reconnecting)
+            )
+}
 
 sealed interface TerminalApcEvent {
     data class Resize(

@@ -3,6 +3,7 @@ package com.rexpal
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
@@ -57,7 +58,7 @@ import com.rexpal.ui.theme.RexPalTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: RexPalViewModel by viewModels()
-    private var wentToBackground = false
+    private var stoppedAt: Long? = null
 
     private fun hideSoftKeyboard() {
         currentFocus?.clearFocus()
@@ -67,15 +68,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val returning = wentToBackground
-        wentToBackground = false
-        viewModel.onAppResumed(returningFromBackground = returning)
+        val awayMs = stoppedAt?.let { SystemClock.elapsedRealtime() - it }
+        stoppedAt = null
+        viewModel.onAppResumed(awayMs)
     }
 
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            wentToBackground = true
+            stoppedAt = SystemClock.elapsedRealtime()
         }
     }
 
@@ -159,7 +160,6 @@ class MainActivity : ComponentActivity() {
                                 onDismissed = { viewModel.navigateToHub() },
                                 background = {
                                     if (isExpanded) {
-                                        // Adaptive landscape/tablet dual-pane workspace with collapsible sidebar
                                         val showSidebar = sidebarExpanded || activeController == null
                                         val sidebarWidth = if (maxWidth >= 1000.dp) 340.dp else 312.dp
                                         Row(
@@ -247,7 +247,6 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     } else {
-                                        // Phone-first compact stack: Hub sits underneath Terminal for Telegram-style card swipe-back
                                         val ctrl = activeController
                                         val target = activeTarget
                                         val showTerminal = screen == AppScreen.TERMINAL && ctrl != null && target != null

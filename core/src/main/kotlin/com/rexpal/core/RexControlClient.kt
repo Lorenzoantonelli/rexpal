@@ -52,15 +52,19 @@ class RexControlClient(
         const val CLIENT_API_MIN = 7
         const val MAX_AUTO_RECONNECT_ATTEMPTS = 3
         private const val REQUEST_TIMEOUT_MS = 15_000L
+        private const val PROBE_TIMEOUT_MS = 1_500L
+        internal const val FIRST_RETRY_MS = 300L
 
         internal fun shouldAutoReconnect(nextAttempt: Int, maxAttempts: Int = MAX_AUTO_RECONNECT_ATTEMPTS): Boolean =
             nextAttempt in 1..maxAttempts
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            // Covers TLS and WebSocket upgrade, which readTimeout(0) would otherwise let hang.
+            .callTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
             .build()
     }
 
@@ -214,12 +218,12 @@ class RexControlClient(
             is ConnectionState.Connected -> if (probeIfConnected && probeJob?.isActive != true) {
                 val probedWs = socket ?: return retryNow()
                 probeJob = scope.launch {
-                    val alive = withTimeoutOrNull(4_000L) {
+                    val alive = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
                         try {
                             call("session.list")
                             true
                         } catch (_: RexRpcException) {
-                            true // RPC reply proves transport is alive.
+                            true
                         } catch (c: CancellationException) {
                             throw c
                         } catch (_: Throwable) {
@@ -229,7 +233,8 @@ class RexControlClient(
                     if (!alive && !closed.get() && socket === probedWs) retryNow()
                 }
             }
-            ConnectionState.Connecting -> Unit
+            // May be stuck connecting on a dead network.
+            ConnectionState.Connecting -> if (probeIfConnected) retryNow()
         }
     }
 
@@ -361,8 +366,7 @@ class RexControlClient(
         _connectionState.value = ConnectionState.Reconnecting(nextAttempt, reason)
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val backoffMs = min(4_000L, 1_500L * (nextAttempt - 1).coerceAtLeast(1))
-            delay(backoffMs)
+            delay(if (nextAttempt <= 1) FIRST_RETRY_MS else min(4_000L, 1_500L * (nextAttempt - 1)))
             openSocket(nextAttempt)
         }
     }

@@ -89,20 +89,21 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         return current
     }
 
-    fun onAppResumed(returningFromBackground: Boolean) {
-        val status = refreshTailscaleStatus()
-        val paused = isTailscalePaused(status)
-        if (returningFromBackground) {
-            for (client in clients.values) {
-                if (client.isTailscale && paused) {
-                    client.pauseForVpn()
-                } else {
-                    client.reconnectIfNeeded(probeIfConnected = true)
-                }
+    fun onAppResumed(awayMs: Long?) {
+        refreshTailscaleStatus()
+        if (awayMs != null) checkConnections()
+        // Short absences leave healthy streams alone; dead ones follow their host's reconnect.
+        _paneControllers.value.values.forEach { it.reconnectIfNeeded(force = awayMs != null && awayMs > 30_000L) }
+    }
+
+    private fun checkConnections() {
+        val paused = isTailscalePaused(TailscaleDetector.currentStatus(getApplication()))
+        for (client in clients.values) {
+            if (client.isTailscale && paused) {
+                client.pauseForVpn()
+            } else {
+                client.reconnectIfNeeded(probeIfConnected = true)
             }
-            _paneControllers.value.values.forEach { it.reconnectIfNeeded(force = true) }
-        } else {
-            _paneControllers.value.values.forEach { it.reconnectIfNeeded(force = false) }
         }
     }
 
@@ -153,6 +154,9 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             hosts.collect { syncClients(it) }
         }
         viewModelScope.launch {
+            TailscaleDetector.observeNetworkChanges(application).collect { checkConnections() }
+        }
+        viewModelScope.launch {
             tailscaleStatus.collect { status ->
                 val paused = isTailscalePaused(status)
                 for (client in clients.values) {
@@ -192,7 +196,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     private fun syncClients(savedHosts: List<RexHost>) {
         val validIds = savedHosts.map { it.id }.toSet()
 
-        // Disconnect removed hosts
         for (id in clients.keys.toList()) {
             if (id !in validIds) {
                 clientJobs.remove(id)?.cancel()
@@ -204,7 +207,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Connect new or updated hosts
         for (host in savedHosts) {
             val existing = clients[host.id]
             if (existing != null && existing.host == host) continue
@@ -339,7 +341,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         val client = clients[target.hostId] ?: return
         val snapshot = hostSnapshots.value.firstOrNull { it.host.id == target.hostId }
 
-        // If the host is connected, reconcile against live server state so exited panes/tabs/sessions close automatically.
+        // Reconcile against live server state so exited panes/tabs/sessions close automatically.
         if (snapshot?.connectionState is ConnectionState.Connected) {
             val session = snapshot.sessions.firstOrNull { it.sessionId == target.sessionId }
             if (session == null) {
@@ -364,7 +366,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
                         _zoomedBlockId.value = null
                     }
                     _activeTarget.value = target.copy(blockId = survivor.blockId)
-                    // The StateFlow update re-triggers syncActiveWindowControllers cleanly.
                     return
                 } else {
                     val otherWin = session.windows.firstOrNull { it.windowId != window.windowId }
@@ -382,7 +383,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         val window = findWindow(target.hostId, target.sessionId, target.windowId)
         val tiledPanes = window?.panes?.filterNot { it.isFloating }?.take(6).orEmpty()
 
-        // Auto-unzoom if window dropped to a single pane or zoomed pane disappeared
         if (zoomedBlockId != null && (tiledPanes.size <= 1 || tiledPanes.none { it.blockId == zoomedBlockId })) {
             _zoomedBlockId.value = null
         }
@@ -396,7 +396,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         val current = _paneControllers.value.toMutableMap()
         var changed = false
 
-        // Close controllers no longer in this window
         for (existingId in current.keys.toList()) {
             if (existingId !in desiredIds) {
                 current.remove(existingId)?.close()
@@ -404,7 +403,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Open controllers for every pane in this window so tiled splits stream live
         val palette = TerminalPalettes.resolve(settings.value.paletteId, appIsDark)
         for (bid in desiredIds) {
             if (!current.containsKey(bid)) {
@@ -554,7 +552,6 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 val newBlockId = client.splitPane(target.sessionId, anchor, direction)
                 if (!newBlockId.isNullOrBlank()) {
-                    // Unzoom so the user immediately sees the new tiled split beside/below
                     _zoomedBlockId.value = null
                     openPane(target.hostId, target.sessionId, target.windowId, newBlockId)
                 }
