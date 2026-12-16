@@ -25,13 +25,6 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
 
-/**
- * Frosted Mineral Chrome helpers.
- *
- * Uses Haze 2.2 hardware backdrop blur (RenderEffect on API 31+, automatic translucent fallback on
- * API 28-30) with subtle specular hairline edges so chrome reads cleanly over scrolling lists and
- * live terminal canvases without ever turning into decorative glass noise.
- */
 @Composable
 fun rememberFrostedBarStyle(
     baseColor: Color = MaterialTheme.colorScheme.background,
@@ -71,21 +64,14 @@ fun frostedBorderColor(isDark: Boolean = LocalAppIsDark.current): Color {
 }
 
 @Composable
-fun frostedSheetContainerColor(isDark: Boolean = LocalAppIsDark.current): Color {
-    val base = MaterialTheme.colorScheme.surfaceContainerLow
-    return base.copy(alpha = if (isDark) 0.92f else 0.95f)
-}
-
-@Composable
-fun frostedSheetScrimColor(isDark: Boolean = LocalAppIsDark.current): Color {
-    return if (isDark) Color(0x8806080C) else Color(0x4D0D1420)
-}
+fun sheetScrimColor(isDark: Boolean = LocalAppIsDark.current): Color =
+    Color.Black.copy(alpha = if (isDark) 0.55f else 0.32f)
 
 fun Modifier.frostedOverlay(
     hazeState: HazeState,
     baseColor: Color,
     isDark: Boolean,
-    shape: Shape = RoundedCornerShape(999.dp),
+    shape: Shape = RoundedCornerShape(10.dp),
     borderWidth: Dp = 0.75.dp,
     blurRadius: Dp = 20.dp,
 ): Modifier = composed {
@@ -97,10 +83,6 @@ fun Modifier.frostedOverlay(
         .border(borderWidth, stroke, shape)
 }
 
-/**
- * Gently blurs the underlying screen content on Android 12+ (API 31+) whenever a modal bottom
- * sheet or confirmation dialog is active, giving real spatial depth behind translucent sheets.
- */
 fun Modifier.modalBackdropBlur(
     active: Boolean,
     radius: Dp = 10.dp,

@@ -1,7 +1,9 @@
 package com.rexpal
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -83,6 +85,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashView ->
+                if (!ValueAnimator.areAnimatorsEnabled()) {
+                    splashView.remove()
+                } else {
+                    splashView.animate()
+                        .alpha(0f)
+                        .setDuration(160L)
+                        .withEndAction { splashView.remove() }
+                        .start()
+                }
+            }
+        }
 
         setContent {
             val settings by viewModel.settings.collectAsState()
@@ -177,8 +192,7 @@ class MainActivity : ComponentActivity() {
                                                         modifier = Modifier
                                                             .width(sidebarWidth)
                                                             .fillMaxHeight()
-                                                            .statusBarsPadding()
-                                                            .navigationBarsPadding(),
+                                                            .statusBarsPadding(),
                                                     ) {
                                                         HubScreen(
                                                             snapshots = snapshots,
@@ -263,8 +277,7 @@ class MainActivity : ComponentActivity() {
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .statusBarsPadding()
-                                                        .navigationBarsPadding(),
+                                                        .statusBarsPadding(),
                                                 ) {
                                                     HubScreen(
                                                         snapshots = snapshots,

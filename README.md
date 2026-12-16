@@ -14,9 +14,10 @@ Native Android client for [Superlogical Rex](https://www.superlogical.com/rex), 
 
 - **External Tailscale or LAN** — Connects to `*.ts.net` hosts through the official [Tailscale Android app](https://play.google.com/store/apps/details?id=com.tailscale.ipn) (no embedded VPN daemon) or directly over LAN (`:7297`).
 - **Native Ghostty terminal** — Powered by `libghostty-vt` with `GHOSTSNP` snapshots, truecolor, scrollback, OSC-8 hyperlinks, SGR mouse tracking, Kitty graphics, and bundled JetBrains Mono Nerd Font.
-- **Live tiled splits** — View and focus split panes simultaneously, 2-finger swipe to split right/down, double-tap to zoom, or double-tap the corner `×` pill to close a split.
+- **Live tiled splits** — See every pane of a tab at once, however many there are. 2-finger swipe to split right/down, double-tap to zoom.
+- **Program status** — Shows which agents need input, are running, failed or finished ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)), with what they are asking at the top of the Hub.
 - **One-handed gestures** — Global left-to-right swipe to go back, scroll up to dismiss the keyboard, pinch-to-zoom font size, pull-down workspace sheet, and configurable haptics.
-- **Desktop coexistence** — Tab/pane switching stays local to your phone, with a one-tap `Phone` / `Desk` PTY ownership toggle and file/image uploads.
+- **Desktop coexistence** — Tab/pane switching stays local to your phone, with a one-tap switch between phone and desk terminal size and file/image uploads.
 - **Adaptive Material 3** — Collapsible sessions, light/dark themes, optional Material You dynamic color, 6 terminal palettes, and a two-pane tablet layout.
 
 ## Requirements
@@ -42,7 +43,7 @@ RexPal is an original codebase and UI design licensed under MIT, built on or inf
 - [Superlogical Rex](https://www.superlogical.com/rex) — terminal multiplexer and wire protocol
 - [Rexling](https://github.com/shulhi/rexling) (Apache 2.0) & [RexPocket](https://github.com/leizhiyuan/rexpocket) — open-source protocol references
 - [Ghostty (`libghostty-vt`)](https://github.com/ghostty-org/ghostty) (MIT) — terminal emulation and snapshot decoding
-- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) & [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) (OFL 1.1 / MIT), [Noto Sans Symbols 2](https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2) (OFL 1.1)
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) & [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) (OFL 1.1 / MIT), [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) and [Noto Sans Symbols 2](https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2) (OFL 1.1)
 - [Haze](https://github.com/chrisbanes/haze), [OkHttp](https://square.github.io/okhttp/), Jetpack Compose, and Material 3 (Apache 2.0)
 
 ## License

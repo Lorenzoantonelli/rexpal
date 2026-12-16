@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetches official JetBrains Mono Nerd Font Mono (v3.4.0, SIL OFL 1.1) into Android assets."""
+"""Fetches the bundled OFL fonts (JetBrains Mono Nerd Font Mono v3.4.0, Schibsted Grotesk) into Android assets."""
 
 from __future__ import annotations
 
@@ -26,6 +26,10 @@ EXTRA_FONT_FILES = [
         "https://github.com/google/fonts/raw/main/ofl/notosanssymbols2/NotoSansSymbols2-Regular.ttf",
         "NotoSansSymbols2-Regular.ttf",
     ),
+    (
+        "https://github.com/google/fonts/raw/main/ofl/schibstedgrotesk/SchibstedGrotesk%5Bwght%5D.ttf",
+        "SchibstedGrotesk-Variable.ttf",
+    ),
 ]
 
 LICENSE_FILES = [
@@ -40,6 +44,10 @@ LICENSE_FILES = [
     (
         "https://github.com/google/fonts/raw/main/ofl/notosanssymbols2/OFL.txt",
         LICENSES_DIR / "NotoSansSymbols2-OFL.txt",
+    ),
+    (
+        "https://github.com/google/fonts/raw/main/ofl/schibstedgrotesk/OFL.txt",
+        LICENSES_DIR / "SchibstedGrotesk-OFL.txt",
     ),
 ]
 
