@@ -1,7 +1,28 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+fun signingProp(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseKeystorePath = signingProp("REXPAL_KEYSTORE_PATH", "rexpal.keystore.path")
+val releaseKeyAlias = signingProp("REXPAL_KEY_ALIAS", "rexpal.keystore.alias")
+val releaseStorePassword = signingProp("REXPAL_KEYSTORE_PASSWORD", "rexpal.keystore.storePassword")
+val releaseKeyPassword = signingProp("REXPAL_KEY_PASSWORD", "rexpal.keystore.keyPassword")
+val hasReleaseSigning = releaseKeystorePath != null &&
+    file(releaseKeystorePath).isFile &&
+    releaseKeyAlias != null &&
+    releaseStorePassword != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "com.rexpal"
@@ -13,7 +34,7 @@ android {
         minSdk = 28
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -22,10 +43,24 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
