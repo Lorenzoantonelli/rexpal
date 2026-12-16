@@ -381,7 +381,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val window = findWindow(target.hostId, target.sessionId, target.windowId)
-        val tiledPanes = window?.panes?.filterNot { it.isFloating }?.take(6).orEmpty()
+        val tiledPanes = window?.panes?.filterNot { it.isFloating }.orEmpty()
 
         if (zoomedBlockId != null && (tiledPanes.size <= 1 || tiledPanes.none { it.blockId == zoomedBlockId })) {
             _zoomedBlockId.value = null

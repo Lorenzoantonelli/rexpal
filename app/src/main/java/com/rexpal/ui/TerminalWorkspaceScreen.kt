@@ -284,7 +284,7 @@ fun TerminalWorkspaceScreen(
     val gutterColor = if (palette.isDark) Color(0xFF0A0D12) else Color(0xFFD5DCE6)
 
     val tiledPanes = remember(window?.panes) {
-        window?.panes?.filterNot { it.isFloating }?.take(6).orEmpty()
+        window?.panes?.filterNot { it.isFloating }.orEmpty()
     }
     val hasSplits = tiledPanes.size > 1
     val isZoomed = hasSplits && zoomedBlockId != null
@@ -639,11 +639,12 @@ fun TerminalWorkspaceScreen(
                     val totalW = maxWidth
                     val totalH = maxHeight
                     val gap = 3.dp
+                    val rects = arrangePanes(tiledPanes.map { it.rect }, totalW.value, totalH.value)
 
-                    for (pane in tiledPanes) {
-                        val paneCtrl = paneControllers[pane.blockId] ?: continue
+                    tiledPanes.forEachIndexed { index, pane ->
+                        val paneCtrl = paneControllers[pane.blockId] ?: return@forEachIndexed
                         val isFocusedPane = pane.blockId == activeBlockId
-                        val r = pane.rect
+                        val r = rects[index]
                         val x = totalW * r.x + gap / 2
                         val y = totalH * r.y + gap / 2
                         val w = (totalW * r.w - gap).coerceAtLeast(64.dp)
