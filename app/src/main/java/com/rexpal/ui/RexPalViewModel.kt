@@ -106,6 +106,11 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun markPaneSeen(blockId: String) {
+        val target = _activeTarget.value ?: return
+        clients[target.hostId]?.markSeen(target.sessionId, blockId)
+    }
+
     private val clients = ConcurrentHashMap<String, RexControlClient>()
     private val clientJobs = ConcurrentHashMap<String, Job>()
     private val hostSnapshotsMap = MutableStateFlow<Map<String, HostSnapshot>>(emptyMap())

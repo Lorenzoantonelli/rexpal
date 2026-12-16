@@ -120,6 +120,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rexpal.core.PaneInfo
 import com.rexpal.core.ProgramActivity
 import com.rexpal.core.SessionInfo
@@ -180,6 +182,7 @@ fun TerminalWorkspaceScreen(
     onCreateWindow: () -> Unit,
     onCloseWindow: (windowId: String) -> Unit,
     onSplitPane: (SplitDirection, anchorBlockId: String?) -> Unit,
+    onPaneSeen: (blockId: String) -> Unit,
     onClosePane: (blockId: String) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onUploadUri: (Uri) -> Unit,
@@ -285,6 +288,15 @@ fun TerminalWorkspaceScreen(
     }
     val hasSplits = tiledPanes.size > 1
     val isZoomed = hasSplits && zoomedBlockId != null
+
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val onScreen = lifecycle == Lifecycle.State.RESUMED
+    LaunchedEffect(tiledPanes, zoomedBlockId, onScreen) {
+        if (!onScreen) return@LaunchedEffect
+        tiledPanes
+            .filter { it.status?.activity == ProgramActivity.DONE && (!isZoomed || it.blockId == zoomedBlockId) }
+            .forEach { onPaneSeen(it.blockId) }
+    }
     val activePane = tiledPanes.firstOrNull { it.blockId == activeBlockId } ?: window?.panes?.firstOrNull { it.blockId == activeBlockId }
     val activePaneIndex = tiledPanes.indexOfFirst { it.blockId == activeBlockId }.coerceAtLeast(0)
     val canSwipeBack = swipeBackState != null && !hasOpenModal
@@ -1811,6 +1823,7 @@ private fun WorkspaceActionSheet(
                     val dotColor = when (act) {
                         ProgramActivity.WAITING -> statusColors.waiting
                         ProgramActivity.WORKING -> statusColors.live
+                        ProgramActivity.DONE -> statusColors.done
                         ProgramActivity.ERROR -> statusColors.offline
                         ProgramActivity.IDLE -> MaterialTheme.colorScheme.outline
                     }

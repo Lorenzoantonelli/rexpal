@@ -1,5 +1,6 @@
 package com.rexpal.core
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -23,6 +24,7 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class RexReconnectTest {
     private fun welcomeFrame(tokenByte: Byte, nonce: Long = 42L): ByteString {
@@ -301,6 +303,85 @@ class RexReconnectTest {
             stream.close()
             client.disconnect()
             serverSockets.forEach { it.close(1000, "test done") }
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun statusKeepsEveryRecordRehydratesOnReconnectAndScopesSeenPerPane() = runBlocking {
+        val records = AtomicReference(
+            """[{"state":"working","app":"claude","msg":"Refactoring"},
+                {"id":"w1","state":"blocked","effective_app":"claude","msg":"Run it?"},
+                {"id":"w2","state":"done","effective_app":"claude","msg":"Tests written"}]""",
+        )
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, reason)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val msg = JSONObject(text)
+                        if (msg.getString("type") == "hello") {
+                            sockets.add(webSocket)
+                            webSocket.send("""{"type":"welcome","api_revision":19,"client":{"id":"c1"}}""")
+                            return
+                        }
+                        val payload = when (msg.getString("method")) {
+                            "session.bootstrap" -> """{"sessions":[{"session_id":"s1"}]}"""
+                            "session.view" ->
+                                """{"windows":[{"window_id":"w","layers":[{"blocks":[{"block_id":"b1"},{"block_id":"b2"}]}]}]}"""
+                            "com.superlogical.terminal.program_status" -> {
+                                val blockId = msg.getJSONObject("payload").getString("block_id")
+                                val json = if (blockId == "b1") records.get() else """[{"state":"done","app":"claude","msg":"Refactored"}]"""
+                                """{"records":$json}"""
+                            }
+                            else -> "{}"
+                        }
+                        webSocket.send("""{"type":"response","id":"${msg.getString("id")}","payload":$payload}""")
+                    }
+                },
+            )
+        }
+        server.start()
+        val host = RexHost("h1", "Local", "127.0.0.1:${server.port}")
+        val client = RexControlClient(host, RexAddressResolver.resolve(host.address).getOrThrow())
+        fun paneStatus(blockId: String) =
+            client.sessions.value.firstOrNull()?.windows?.firstOrNull()?.panes?.firstOrNull { it.blockId == blockId }?.status
+        suspend fun awaitStatus(blockId: String, activity: ProgramActivity?, label: String?) = withTimeout(5_000) {
+            client.sessions.first { paneStatus(blockId)?.activity == activity && paneStatus(blockId)?.label == label }
+        }
+        fun event(blockId: String, name: String, payload: String) = sockets.last().send(
+            """{"type":"event","payload":{"type":"session_event","payload":{"session_id":"s1","event":
+               {"type":"block_event","payload":{"block_id":"$blockId","name":"$name","payload":$payload}}}}}""",
+        )
+
+        try {
+            client.connect()
+            awaitStatus("b1", ProgramActivity.WAITING, "Run it?")
+            event("b1", "program_status_changed", """{"id":"w2","record":{"id":"w2","state":"working","msg":"More tests"}}""")
+            event("b1", "program_status_removed", """{"ids":["w1"]}""")
+            awaitStatus("b1", ProgramActivity.WORKING, "Refactoring")
+
+            records.set("""[{"state":"done","app":"claude","msg":"Refactored"}]""")
+            sockets.last().close(1012, "restart")
+            awaitStatus("b1", ProgramActivity.DONE, "Refactored")
+            awaitStatus("b2", ProgramActivity.DONE, "Refactored")
+
+            // Marking b1 seen must not hide an identical done record on b2.
+            client.markSeen("s1", "b1")
+            awaitStatus("b1", null, null)
+            client.refreshSessionView("s1")
+            client.retryNow()
+            withTimeout(5_000) { while (sockets.size < 3) delay(20) }
+            delay(300)
+            assertEquals(null, paneStatus("b1"))
+            assertEquals(ProgramActivity.DONE, paneStatus("b2")?.activity)
+        } finally {
+            client.disconnect()
             server.shutdown()
         }
     }

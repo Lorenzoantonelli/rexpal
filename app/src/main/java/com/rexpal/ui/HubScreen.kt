@@ -1090,12 +1090,7 @@ private fun SessionBlock(
         label = "session_chevron",
     )
     val collapsedActivity = remember(session.windows) {
-        when {
-            session.windows.any { it.highestActivity == ProgramActivity.WAITING } -> ProgramActivity.WAITING
-            session.windows.any { it.highestActivity == ProgramActivity.ERROR } -> ProgramActivity.ERROR
-            session.windows.any { it.highestActivity == ProgramActivity.WORKING } -> ProgramActivity.WORKING
-            else -> ProgramActivity.IDLE
-        }
+        session.windows.maxOfOrNull { it.highestActivity } ?: ProgramActivity.IDLE
     }
 
     Column(
@@ -1147,6 +1142,7 @@ private fun SessionBlock(
                             ProgramActivity.WAITING -> statusColors.waiting
                             ProgramActivity.ERROR -> statusColors.offline
                             ProgramActivity.WORKING -> statusColors.live
+                            ProgramActivity.DONE -> statusColors.done
                             ProgramActivity.IDLE -> Color.Transparent
                         }
                         Box(
@@ -1268,6 +1264,7 @@ private fun WindowRow(
     val (dotColor, statusText) = when (activity) {
         ProgramActivity.WAITING -> statusColors.waiting to "Needs input"
         ProgramActivity.WORKING -> statusColors.live to "Running"
+        ProgramActivity.DONE -> statusColors.done to "Finished"
         ProgramActivity.ERROR -> statusColors.offline to "Error"
         ProgramActivity.IDLE -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f) to "Idle"
     }
@@ -1337,6 +1334,7 @@ private fun WindowRow(
                     color = when (activity) {
                         ProgramActivity.WAITING -> statusColors.waiting
                         ProgramActivity.ERROR -> statusColors.offline
+                        ProgramActivity.DONE -> statusColors.done
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,
