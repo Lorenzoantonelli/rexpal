@@ -6,12 +6,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,15 +52,19 @@ class RexControlClient(
         const val CLIENT_API_MIN = 7
         const val MAX_AUTO_RECONNECT_ATTEMPTS = 3
         private const val REQUEST_TIMEOUT_MS = 15_000L
+        private const val PROBE_TIMEOUT_MS = 1_500L
+        internal const val FIRST_RETRY_MS = 300L
 
         internal fun shouldAutoReconnect(nextAttempt: Int, maxAttempts: Int = MAX_AUTO_RECONNECT_ATTEMPTS): Boolean =
             nextAttempt in 1..maxAttempts
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            // Covers TLS and WebSocket upgrade, which readTimeout(0) would otherwise let hang.
+            .callTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
             .build()
     }
 
@@ -95,8 +103,19 @@ class RexControlClient(
         val title: String? = null,
         val pwd: String? = null,
         val processName: String? = null,
-        val status: ProgramStatus? = null,
-    )
+        val records: Map<String, ProgramStatus> = emptyMap(),
+        val statusVersion: Long = 0L,
+    ) {
+        // OSC 7501 allows root ("") and child records to coexist; sorted keys break ties in favor of root.
+        val status: ProgramStatus?
+            get() = records.toSortedMap().values.maxByOrNull { it.activity }
+    }
+
+    // Missed events are never replayed after a drop, so clear on connect.
+    private val hydratedPanes = ConcurrentHashMap.newKeySet<String>()
+
+    // Rex leaves dismissing done records to each client; scope by blockId so panes never hide each other.
+    private val seenRecords = ConcurrentHashMap.newKeySet<Pair<String, ProgramStatus>>()
 
     init {
         // Strict FIFO serialization for terminal writes, because Rex executes terminal.write concurrently.
@@ -199,12 +218,12 @@ class RexControlClient(
             is ConnectionState.Connected -> if (probeIfConnected && probeJob?.isActive != true) {
                 val probedWs = socket ?: return retryNow()
                 probeJob = scope.launch {
-                    val alive = withTimeoutOrNull(4_000L) {
+                    val alive = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
                         try {
                             call("session.list")
                             true
                         } catch (_: RexRpcException) {
-                            true // RPC reply proves transport is alive.
+                            true
                         } catch (c: CancellationException) {
                             throw c
                         } catch (_: Throwable) {
@@ -214,7 +233,8 @@ class RexControlClient(
                     if (!alive && !closed.get() && socket === probedWs) retryNow()
                 }
             }
-            ConnectionState.Connecting -> Unit
+            // May be stuck connecting on a dead network.
+            ConnectionState.Connecting -> if (probeIfConnected) retryNow()
         }
     }
 
@@ -346,8 +366,7 @@ class RexControlClient(
         _connectionState.value = ConnectionState.Reconnecting(nextAttempt, reason)
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val backoffMs = min(4_000L, 1_500L * (nextAttempt - 1).coerceAtLeast(1))
-            delay(backoffMs)
+            delay(if (nextAttempt <= 1) FIRST_RETRY_MS else min(4_000L, 1_500L * (nextAttempt - 1)))
             openSocket(nextAttempt)
         }
     }
@@ -363,6 +382,7 @@ class RexControlClient(
         )
         reconnectToken = clientObj?.optString("reconnect_token")?.takeIf { it.isNotBlank() }
         serverInfo = info
+        hydratedPanes.clear()
         _connectionState.value = ConnectionState.Connected(info)
 
         scope.launch {
@@ -397,22 +417,20 @@ class RexControlClient(
                 if (sid.isNotBlank()) {
                     ids.add(sid)
                     val label = s.optString("label").takeIf { it.isNotBlank() }
-                    val existing = sessionMap[sid]
-                    sessionMap[sid] = existing?.copy(label = label ?: existing.label)
-                        ?: SessionInfo(sessionId = sid, label = label)
+                    sessionMap.compute(sid) { _, existing ->
+                        existing?.copy(label = label ?: existing.label)
+                            ?: SessionInfo(sessionId = sid, label = label)
+                    }
                 }
             }
         }
-        // Remove stale sessions no longer on the server
         sessionMap.keys.retainAll(ids.toSet())
         publishSessions()
 
-        // Fetch full view + metadata for every session
-        for (sid in ids) {
-            runCatching { refreshSessionView(sid) }
+        coroutineScope {
+            for (sid in ids) launch { runCatching { refreshSessionView(sid) } }
         }
 
-        // Re-attach any sessions that were previously attached before a drop
         for (sid in attachedSessions.toList()) {
             if (sessionMap.containsKey(sid)) {
                 runCatching { attachSession(sid) }
@@ -477,8 +495,7 @@ class RexControlClient(
             }
             "session_label_changed" -> {
                 val label = payload.optString("label").takeIf { it.isNotBlank() }
-                sessionMap[sessionId]?.let {
-                    sessionMap[sessionId] = it.copy(label = label)
+                if (sessionMap.computeIfPresent(sessionId) { _, s -> s.copy(label = label) } != null) {
                     publishSessions()
                 }
             }
@@ -501,21 +518,9 @@ class RexControlClient(
 
     private fun handleBlockEvent(sessionId: String, blockId: String, name: String, payload: JSONObject) {
         if (blockId.isBlank()) return
-        val prev = metadataCache[blockId] ?: PaneMetadata()
-        val updated = when (name) {
-            "title_changed" -> prev.copy(title = payload.optString("title").takeIf { it.isNotBlank() })
-            "pwd_changed" -> prev.copy(pwd = payload.optString("pwd").ifBlank { payload.optString("path") }.takeIf { it.isNotBlank() })
-            "process_changed" -> {
-                val fg = payload.optJSONObject("foreground")?.optString("name")
-                    ?: payload.optString("name")
-                    ?: payload.optString("process")
-                prev.copy(processName = fg.takeIf { it.isNotBlank() })
-            }
-            "program_status_changed" -> prev.copy(status = parseProgramStatus(payload))
-            "program_status_removed" -> prev.copy(status = null)
-            else -> prev
-        }
-        metadataCache[blockId] = updated
+        val updated = metadataCache.compute(blockId) { _, cached ->
+            applyBlockEvent(blockId, cached ?: PaneMetadata(), name, payload)
+        }!!
         updatePane(sessionId, blockId) { pane ->
             pane.copy(
                 title = updated.title ?: pane.title,
@@ -526,21 +531,64 @@ class RexControlClient(
         }
     }
 
-    private fun updatePane(sessionId: String, blockId: String, transform: (PaneInfo) -> PaneInfo) {
-        val current = sessionMap[sessionId] ?: return
-        val updatedWindows = current.windows.map { win ->
-            if (win.panes.any { it.blockId == blockId }) {
-                win.copy(panes = win.panes.map { if (it.blockId == blockId) transform(it) else it })
-            } else {
-                win
+    private fun applyBlockEvent(blockId: String, prev: PaneMetadata, name: String, payload: JSONObject): PaneMetadata =
+        when (name) {
+            "title_changed" -> prev.copy(title = payload.optString("title").takeIf { it.isNotBlank() })
+            "pwd_changed" -> prev.copy(pwd = payload.optString("pwd").ifBlank { payload.optString("path") }.takeIf { it.isNotBlank() })
+            "process_changed" -> {
+                val fg = payload.optJSONObject("foreground")?.optString("name")
+                    ?: payload.optString("name")
+                    ?: payload.optString("process")
+                prev.copy(processName = fg.takeIf { it.isNotBlank() })
             }
+            "program_status_changed" -> {
+                val record = payload.optJSONObject("record") ?: payload
+                val id = record.optString("id")
+                val status = parseProgramStatus(record)?.takeIf { (blockId to it) !in seenRecords }
+                prev.copy(
+                    records = if (status == null) prev.records - id else prev.records + (id to status),
+                    statusVersion = prev.statusVersion + 1,
+                )
+            }
+            "program_status_removed" -> {
+                val ids = payload.optJSONArray("ids")
+                val remaining = if (ids == null) {
+                    emptyMap()
+                } else {
+                    prev.records - (0 until ids.length()).map(ids::optString).toSet()
+                }
+                prev.copy(records = remaining, statusVersion = prev.statusVersion + 1)
+            }
+            else -> prev
         }
-        sessionMap[sessionId] = current.copy(windows = updatedWindows)
+
+    private fun updatePane(sessionId: String, blockId: String, transform: (PaneInfo) -> PaneInfo) {
+        sessionMap.computeIfPresent(sessionId) { _, current ->
+            current.copy(
+                windows = current.windows.map { win ->
+                    if (win.panes.any { it.blockId == blockId }) {
+                        win.copy(panes = win.panes.map { if (it.blockId == blockId) transform(it) else it })
+                    } else {
+                        win
+                    }
+                },
+            )
+        }
         publishSessions()
     }
 
     private fun publishSessions() {
-        _sessions.value = sessionMap.values.sortedBy { it.displayTitle.lowercase() }
+        _sessions.update { sessionMap.values.sortedBy { it.displayTitle.lowercase() } }
+    }
+
+    fun markSeen(sessionId: String, blockId: String) {
+        val updated = metadataCache.computeIfPresent(blockId) { _, meta ->
+            val done = meta.records.filterValues { it.activity == ProgramActivity.DONE }
+            if (done.isEmpty()) return@computeIfPresent meta
+            done.values.forEach { seenRecords.add(blockId to it) }
+            meta.copy(records = meta.records - done.keys, statusVersion = meta.statusVersion + 1)
+        } ?: return
+        updatePane(sessionId, blockId) { it.copy(status = updated.status) }
     }
 
     suspend fun call(method: String, payload: JSONObject = JSONObject()): JSONObject {
@@ -580,59 +628,100 @@ class RexControlClient(
             }
             throw e
         }
-        val parsed = parseSessionView(sessionId, payload)
-        if (parsed.windows.isEmpty()) {
-            sessionMap.remove(sessionId)
+        var parsed: SessionInfo? = null
+        sessionMap.compute(sessionId) { _, _ ->
+            parseSessionView(sessionId, payload).also { parsed = it }.takeIf { it.windows.isNotEmpty() }
+        }
+        val result = parsed ?: return null
+        if (result.windows.isEmpty()) {
             attachedSessions.remove(sessionId)
             publishSessions()
             return null
         }
-        sessionMap[sessionId] = parsed
         publishSessions()
 
-        // Hydrate terminal metadata (title, pwd, process, program_status) in parallel-safe sequence
-        for (win in parsed.windows) {
+        for (win in result.windows) {
             for (pane in win.panes) {
-                if (!metadataCache.containsKey(pane.blockId)) {
+                if (hydratedPanes.add(pane.blockId)) {
                     scope.launch { hydratePaneMetadata(sessionId, pane.blockId) }
                 }
             }
         }
-        return parsed
+        return result
     }
 
-    private suspend fun hydratePaneMetadata(sessionId: String, blockId: String) {
-        val title = runCatching {
-            callBlock("com.superlogical.terminal.title", sessionId, blockId).optString("title").takeIf { it.isNotBlank() }
-        }.getOrNull()
-        val pwd = runCatching {
-            val res = callBlock("com.superlogical.terminal.pwd", sessionId, blockId)
-            res.optString("pwd").ifBlank { res.optString("path") }.takeIf { it.isNotBlank() }
-        }.getOrNull()
-        val process = runCatching {
-            val res = callBlock("com.superlogical.terminal.process", sessionId, blockId)
-            res.optJSONObject("foreground")?.optString("name")?.takeIf { it.isNotBlank() }
-                ?: res.optString("name").takeIf { it.isNotBlank() }
-        }.getOrNull()
-        val status = runCatching {
-            val res = callBlock("com.superlogical.terminal.program_status", sessionId, blockId)
-            val records = res.optJSONArray("records")
-            if (records != null && records.length() > 0) {
-                parseProgramStatus(records.optJSONObject(records.length() - 1) ?: res)
-            } else {
-                parseProgramStatus(res)
+    private suspend fun hydratePaneMetadata(sessionId: String, blockId: String) = coroutineScope {
+        launch { runCatching { hydrateStatus(sessionId, blockId) } }
+        val title = async {
+            runCatching {
+                callBlock("com.superlogical.terminal.title", sessionId, blockId).optString("title").takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        val pwd = async {
+            runCatching {
+                val res = callBlock("com.superlogical.terminal.pwd", sessionId, blockId)
+                res.optString("pwd").ifBlank { res.optString("path") }.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        val process = async {
+            runCatching {
+                val res = callBlock("com.superlogical.terminal.process", sessionId, blockId)
+                res.optJSONObject("foreground")?.optString("name")?.takeIf { it.isNotBlank() }
+                    ?: res.optString("name").takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        val (newTitle, newPwd, newProcess) = awaitAll(title, pwd, process)
+        metadataCache.compute(blockId) { _, cached ->
+            (cached ?: PaneMetadata()).let {
+                it.copy(
+                    title = newTitle ?: it.title,
+                    pwd = newPwd ?: it.pwd,
+                    processName = newProcess ?: it.processName,
+                )
             }
-        }.getOrNull()
-
-        val meta = PaneMetadata(title = title, pwd = pwd, processName = process, status = status)
-        metadataCache[blockId] = meta
+        }
         updatePane(sessionId, blockId) { pane ->
             pane.copy(
-                title = meta.title ?: pane.title,
-                pwd = meta.pwd ?: pane.pwd,
-                processName = meta.processName ?: pane.processName,
-                status = meta.status ?: pane.status,
+                title = newTitle ?: pane.title,
+                pwd = newPwd ?: pane.pwd,
+                processName = newProcess ?: pane.processName,
             )
+        }
+    }
+
+    private suspend fun hydrateStatus(sessionId: String, blockId: String) {
+        repeat(3) {
+            val beforeVersion = metadataCache[blockId]?.statusVersion ?: 0L
+            val res = callBlock("com.superlogical.terminal.program_status", sessionId, blockId)
+            val list = res.optJSONArray("records")
+            val records = if (list != null) {
+                (0 until list.length()).mapNotNull { i ->
+                    val record = list.optJSONObject(i) ?: return@mapNotNull null
+                    parseProgramStatus(record)
+                        ?.takeIf { (blockId to it) !in seenRecords }
+                        ?.let { record.optString("id") to it }
+                }.toMap()
+            } else {
+                parseProgramStatus(res)
+                    ?.takeIf { (blockId to it) !in seenRecords }
+                    ?.let { mapOf(res.optString("id") to it) }
+                    .orEmpty()
+            }
+            var applied = false
+            val updated = metadataCache.compute(blockId) { _, cached ->
+                val current = cached ?: PaneMetadata()
+                // An event landed during the RPC; retry with fresh state.
+                if (current.statusVersion != beforeVersion) {
+                    current
+                } else {
+                    applied = true
+                    current.copy(records = records, statusVersion = current.statusVersion + 1)
+                }
+            }
+            if (applied && updated != null) {
+                updatePane(sessionId, blockId) { it.copy(status = updated.status) }
+                return
+            }
         }
     }
 
@@ -653,8 +742,7 @@ class RexControlClient(
         val res = call("session.attach", JSONObject().put("session_id", sessionId))
         attachedSessions.add(sessionId)
         val viewObj = res.optJSONObject("view") ?: res
-        val parsed = parseSessionView(sessionId, viewObj)
-        sessionMap[sessionId] = parsed
+        val parsed = sessionMap.compute(sessionId) { _, _ -> parseSessionView(sessionId, viewObj) }!!
         publishSessions()
         return parsed
     }
@@ -681,9 +769,9 @@ class RexControlClient(
     }
 
     suspend fun renameSession(sessionId: String, label: String) {
-        call("session.set_label", JSONObject().put("session_id", sessionId).put("label", label.trim()))
-        sessionMap[sessionId]?.let {
-            sessionMap[sessionId] = it.copy(label = label.trim())
+        val trimmed = label.trim()
+        call("session.set_label", JSONObject().put("session_id", sessionId).put("label", trimmed))
+        if (sessionMap.computeIfPresent(sessionId) { _, s -> s.copy(label = trimmed) } != null) {
             publishSessions()
         }
     }
@@ -1043,10 +1131,10 @@ class RexControlClient(
         }
     }
 
-    private fun parseProgramStatus(obj: JSONObject): ProgramStatus? {
+    internal fun parseProgramStatus(obj: JSONObject): ProgramStatus? {
         val state = obj.optString("state").ifBlank { obj.optString("status") }.lowercase()
         val attention = obj.optBoolean("attention", false) ||
-            state in setOf("waiting", "input", "approval", "prompt", "needs_input", "attention")
+            state in setOf("blocked", "waiting", "input", "approval", "prompt", "needs_input", "attention")
         val error = state in setOf("error", "failed")
         val working = obj.optBoolean("working", false) ||
             state in setOf("working", "running", "busy", "thinking", "active")
@@ -1055,12 +1143,21 @@ class RexControlClient(
             attention -> ProgramActivity.WAITING
             error -> ProgramActivity.ERROR
             working -> ProgramActivity.WORKING
+            state == "done" -> ProgramActivity.DONE
             else -> ProgramActivity.IDLE
         }
-        val program = obj.optString("program").ifBlank { obj.optString("name") }.takeIf { it.isNotBlank() }
-        val label = obj.optString("label").ifBlank { obj.optString("message") }.takeIf { it.isNotBlank() }
+        // effective_app falls back to the parent's name for child records.
+        val program = obj.optString("effective_app")
+            .ifBlank { obj.optString("app") }
+            .ifBlank { obj.optString("program") }
+            .ifBlank { obj.optString("name") }
+            .takeIf { it.isNotBlank() }
+        val label = obj.optString("msg")
+            .ifBlank { obj.optString("label") }
+            .ifBlank { obj.optString("message") }
+            .takeIf { it.isNotBlank() }
         val detail = obj.optString("detail").takeIf { it.isNotBlank() }
         if (activity == ProgramActivity.IDLE && program == null && label == null) return null
-        return ProgramStatus(activity = activity, program = program, label = label, detail = detail)
+        return ProgramStatus(activity, program, label, detail, updatedAt = obj.optString("updated_at"))
     }
 }

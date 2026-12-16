@@ -187,6 +187,23 @@ class RexProtocolTest {
     }
 
     @Test
+    fun parsesOsc7501ProgramStatusRecords() {
+        val ep = RexAddressResolver.resolve("127.0.0.1").getOrThrow()
+        val client = RexControlClient(RexHost("h1", "Local", "127.0.0.1"), ep)
+        fun parse(json: String) = client.parseProgramStatus(org.json.JSONObject(json))
+
+        assertEquals(
+            ProgramStatus(ProgramActivity.WAITING, program = "terraform", label = "Apply 3 changes?"),
+            parse("""{"state":"blocked","kind":"permission","app":"terraform","msg":"Apply 3 changes?"}"""),
+        )
+        assertEquals(ProgramActivity.WORKING, parse("""{"state":"working","app":"cargo"}""")?.activity)
+        assertEquals(ProgramActivity.ERROR, parse("""{"state":"error","app":"cargo"}""")?.activity)
+        assertEquals(ProgramActivity.DONE, parse("""{"state":"done","app":"cargo"}""")?.activity)
+        assertEquals(null, parse("""{"state":"idle"}"""))
+        client.disconnect()
+    }
+
+    @Test
     fun capsAutoReconnectAtThreeAttemptsAndRespectsVpnPause() {
         assertTrue(RexControlClient.shouldAutoReconnect(1))
         assertTrue(RexControlClient.shouldAutoReconnect(2))

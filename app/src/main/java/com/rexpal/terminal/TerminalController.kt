@@ -1,6 +1,7 @@
 package com.rexpal.terminal
 
 import android.graphics.Bitmap
+import com.rexpal.core.ConnectionState
 import com.rexpal.core.RexControlClient
 import com.rexpal.core.RexTerminalStream
 import com.rexpal.core.StreamState
@@ -15,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -82,10 +84,22 @@ class TerminalController(
             }
         }
         scope.launch {
-            runCatching { control.attachSession(sessionId) }
-            claimOwnershipSuspend()
-            initialClaimFinished = true
+            // Wait for an in-flight reconnect before attaching so attach does not fail permanently.
+            val state = control.connectionState.first {
+                it !is ConnectionState.Connecting && it !is ConnectionState.Reconnecting
+            }
+            if (state is ConnectionState.Connected) {
+                runCatching { control.attachSession(sessionId) }
+                claimOwnershipSuspend()
+                initialClaimFinished = true
+            }
             stream.start()
+            if (!initialClaimFinished) {
+                control.connectionState.first { it is ConnectionState.Connected }
+                runCatching { control.attachSession(sessionId) }
+                claimOwnershipSuspend()
+                initialClaimFinished = true
+            }
         }
     }
 
@@ -287,7 +301,8 @@ class TerminalController(
         if (closed.get()) return
         val payloadToDecode: ByteArray? = synchronized(snapshotBuffer) {
             if (bytes.isNotEmpty()) snapshotBuffer.write(bytes)
-            if (reachedFinish || (reachedReady && snapshotBuffer.size() > 256 * 1024)) {
+            // READY completes the visible screen; scrollback follows and can be megabytes.
+            if (reachedReady || reachedFinish) {
                 snapshotBuffer.toByteArray()
             } else {
                 null

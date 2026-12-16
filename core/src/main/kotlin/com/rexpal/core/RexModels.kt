@@ -47,11 +47,13 @@ data class RectFraction(
     }
 }
 
+// Ordered by urgency; the highest value speaks for a pane or tab.
 enum class ProgramActivity {
     IDLE,
+    DONE,
     WORKING,
-    WAITING,
     ERROR,
+    WAITING,
 }
 
 data class ProgramStatus(
@@ -59,6 +61,7 @@ data class ProgramStatus(
     val program: String? = null,
     val label: String? = null,
     val detail: String? = null,
+    val updatedAt: String = "",
 )
 
 data class PaneInfo(
@@ -101,12 +104,7 @@ data class WindowInfo(
             ?: "Window"
 
     val highestActivity: ProgramActivity
-        get() = when {
-            panes.any { it.status?.activity == ProgramActivity.WAITING } -> ProgramActivity.WAITING
-            panes.any { it.status?.activity == ProgramActivity.ERROR } -> ProgramActivity.ERROR
-            panes.any { it.status?.activity == ProgramActivity.WORKING } -> ProgramActivity.WORKING
-            else -> ProgramActivity.IDLE
-        }
+        get() = panes.maxOfOrNull { it.status?.activity ?: ProgramActivity.IDLE } ?: ProgramActivity.IDLE
 }
 
 data class SessionInfo(
@@ -135,7 +133,13 @@ data class HostSnapshot(
     val endpoint: ResolvedEndpoint?,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val sessions: List<SessionInfo> = emptyList(),
-)
+) {
+    val listsSessions: Boolean
+        get() = connectionState is ConnectionState.Connected || (
+            sessions.isNotEmpty() &&
+                (connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Reconnecting)
+            )
+}
 
 sealed interface TerminalApcEvent {
     data class Resize(

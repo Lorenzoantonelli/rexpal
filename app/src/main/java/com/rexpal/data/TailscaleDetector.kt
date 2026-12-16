@@ -79,6 +79,29 @@ object TailscaleDetector {
         }
     }.distinctUntilChanged()
 
+    // Open sockets do not notice default-network switches (e.g. Wi-Fi to mobile).
+    fun observeNetworkChanges(context: Context): Flow<Unit> = callbackFlow {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            awaitClose { }
+            return@callbackFlow
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var current = cm.activeNetwork
+
+            override fun onAvailable(network: Network) = update(network)
+            override fun onLost(network: Network) = update(null)
+
+            private fun update(network: Network?) {
+                if (network == current) return
+                current = network
+                trySend(Unit)
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
+        awaitClose { runCatching { cm.unregisterNetworkCallback(callback) } }
+    }
+
     fun openTailscaleApp(context: Context) {
         val launch = context.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
         if (launch != null) {

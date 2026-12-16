@@ -929,90 +929,8 @@ private fun HostSection(
                 .fillMaxWidth()
                 .border(0.75.dp, frostedBorderColor(isDark), groupShape),
         ) {
-            when (val conn = snapshot.connectionState) {
-                ConnectionState.WaitingForVpn -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VpnKeyOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Tailscale is off",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onOpenTailscale) { Text("Open Tailscale") }
-                    }
-                }
-                is ConnectionState.Error -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = "Connection error",
-                            tint = statusColors.offline,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = humanizeConnectionError(conn.message),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRetry) { Text("Retry") }
-                    }
-                }
-                ConnectionState.Connecting, is ConnectionState.Reconnecting -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Connecting…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                ConnectionState.Disconnected -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Disconnected",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRetry) { Text("Connect") }
-                    }
-                }
-                is ConnectionState.Connected -> {
+            when {
+                snapshot.listsSessions -> {
                     if (filteredSessions.isEmpty()) {
                         Row(
                             modifier = Modifier
@@ -1064,6 +982,89 @@ private fun HostSection(
                         }
                     }
                 }
+                snapshot.connectionState == ConnectionState.WaitingForVpn -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnKeyOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Tailscale is off",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenTailscale) { Text("Open Tailscale") }
+                    }
+                }
+                snapshot.connectionState is ConnectionState.Error -> {
+                    val err = snapshot.connectionState as ConnectionState.Error
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = "Connection error",
+                            tint = statusColors.offline,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = humanizeConnectionError(err.message),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRetry) { Text("Retry") }
+                    }
+                }
+                snapshot.connectionState == ConnectionState.Connecting || snapshot.connectionState is ConnectionState.Reconnecting -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Connecting…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Disconnected",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRetry) { Text("Connect") }
+                    }
+                }
             }
         }
     }
@@ -1090,12 +1091,7 @@ private fun SessionBlock(
         label = "session_chevron",
     )
     val collapsedActivity = remember(session.windows) {
-        when {
-            session.windows.any { it.highestActivity == ProgramActivity.WAITING } -> ProgramActivity.WAITING
-            session.windows.any { it.highestActivity == ProgramActivity.ERROR } -> ProgramActivity.ERROR
-            session.windows.any { it.highestActivity == ProgramActivity.WORKING } -> ProgramActivity.WORKING
-            else -> ProgramActivity.IDLE
-        }
+        session.windows.maxOfOrNull { it.highestActivity } ?: ProgramActivity.IDLE
     }
 
     Column(
@@ -1147,6 +1143,7 @@ private fun SessionBlock(
                             ProgramActivity.WAITING -> statusColors.waiting
                             ProgramActivity.ERROR -> statusColors.offline
                             ProgramActivity.WORKING -> statusColors.live
+                            ProgramActivity.DONE -> statusColors.done
                             ProgramActivity.IDLE -> Color.Transparent
                         }
                         Box(
@@ -1268,6 +1265,7 @@ private fun WindowRow(
     val (dotColor, statusText) = when (activity) {
         ProgramActivity.WAITING -> statusColors.waiting to "Needs input"
         ProgramActivity.WORKING -> statusColors.live to "Running"
+        ProgramActivity.DONE -> statusColors.done to "Finished"
         ProgramActivity.ERROR -> statusColors.offline to "Error"
         ProgramActivity.IDLE -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f) to "Idle"
     }
@@ -1337,6 +1335,7 @@ private fun WindowRow(
                     color = when (activity) {
                         ProgramActivity.WAITING -> statusColors.waiting
                         ProgramActivity.ERROR -> statusColors.offline
+                        ProgramActivity.DONE -> statusColors.done
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,

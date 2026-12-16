@@ -139,7 +139,7 @@ class RexTerminalStream(
                     is ConnectionState.Error -> {
                         sawNonConnected = true
                         val st = _state.value
-                        if (st is StreamState.Reconnecting || st is StreamState.Connecting) {
+                        if (st is StreamState.Reconnecting || st is StreamState.Connecting || st is StreamState.Live) {
                             cancelActiveTransport()
                             _state.value = StreamState.Error(connState.message)
                         }
@@ -345,8 +345,7 @@ class RexTerminalStream(
         _state.value = StreamState.Reconnecting(nextAttempt)
         connectJob?.cancel()
         connectJob = scope.launch {
-            val delayMs = min(4_000L, 1_000L * nextAttempt)
-            delay(delayMs)
+            delay(if (nextAttempt <= 1) RexControlClient.FIRST_RETRY_MS else min(4_000L, 1_000L * nextAttempt))
             if (useResume && canResume()) {
                 openResume(nextAttempt)
             } else {

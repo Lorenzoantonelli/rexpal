@@ -29,6 +29,7 @@ import com.rexpal.terminal.TerminalFontLoader
 data class RexStatusColors(
     val live: Color,
     val liveContainer: Color,
+    val done: Color,
     val waiting: Color,
     val waitingContainer: Color,
     val offline: Color,
@@ -38,6 +39,7 @@ data class RexStatusColors(
 private val DarkStatusColors = RexStatusColors(
     live = Color(0xFF34D399),
     liveContainer = Color(0xFF103227),
+    done = Color(0xFF7FB2F0),
     waiting = Color(0xFFFBBF24),
     waitingContainer = Color(0xFF3B2B0E),
     offline = Color(0xFFF87171),
@@ -47,6 +49,7 @@ private val DarkStatusColors = RexStatusColors(
 private val LightStatusColors = RexStatusColors(
     live = Color(0xFF0F7B55),
     liveContainer = Color(0xFFD4F5E7),
+    done = Color(0xFF1F5FB0),
     waiting = Color(0xFFB45309),
     waitingContainer = Color(0xFFFEF0C7),
     offline = Color(0xFFC53030),
