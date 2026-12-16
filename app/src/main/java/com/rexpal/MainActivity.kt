@@ -177,8 +177,7 @@ class MainActivity : ComponentActivity() {
                                                         modifier = Modifier
                                                             .width(sidebarWidth)
                                                             .fillMaxHeight()
-                                                            .statusBarsPadding()
-                                                            .navigationBarsPadding(),
+                                                            .statusBarsPadding(),
                                                     ) {
                                                         HubScreen(
                                                             snapshots = snapshots,
@@ -263,8 +262,7 @@ class MainActivity : ComponentActivity() {
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .statusBarsPadding()
-                                                        .navigationBarsPadding(),
+                                                        .statusBarsPadding(),
                                                 ) {
                                                     HubScreen(
                                                         snapshots = snapshots,

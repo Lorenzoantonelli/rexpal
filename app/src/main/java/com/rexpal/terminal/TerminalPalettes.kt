@@ -18,19 +18,19 @@ data class TerminalPalette(
 object TerminalPalettes {
     const val MATCH_APP_ID = "match_app"
 
-    private val slateDark = TerminalPalette(
+    private val graphiteDark = TerminalPalette(
         id = "match_dark",
-        name = "Mineral Slate",
+        name = "Graphite",
         isDark = true,
-        background = 0xFF101318.toInt(),
-        foreground = 0xFFE6ECF5.toInt(),
-        cursor = 0xFF82B1FF.toInt(),
-        selectionBg = 0x554D88FF,
+        background = 0xFF121312.toInt(),
+        foreground = 0xFFE6E8E3.toInt(),
+        cursor = 0xFFECEEEA.toInt(),
+        selectionBg = 0x44DDE2DA,
         ansi16 = intArrayOf(
-            0xFF1C212A.toInt(), 0xFFF87171.toInt(), 0xFF34D399.toInt(), 0xFFFBBF24.toInt(),
-            0xFF60A5FA.toInt(), 0xFFC084FC.toInt(), 0xFF22D3EE.toInt(), 0xFFD2DCEB.toInt(),
-            0xFF5A6577.toInt(), 0xFFFCA5A5.toInt(), 0xFF6EE7B7.toInt(), 0xFFFDE68A.toInt(),
-            0xFF93C5FD.toInt(), 0xFFD8B4FE.toInt(), 0xFF67E8F9.toInt(), 0xFFF8FAFC.toInt(),
+            0xFF292C29.toInt(), 0xFFFF7B6E.toInt(), 0xFF6CC98B.toInt(), 0xFFF0BA4E.toInt(),
+            0xFF7FB0F5.toInt(), 0xFFC79BF2.toInt(), 0xFF62C8D3.toInt(), 0xFFCED2CB.toInt(),
+            0xFF7F857D.toInt(), 0xFFFFA59B.toInt(), 0xFF97DDAE.toInt(), 0xFFF8D487.toInt(),
+            0xFFA9CAFA.toInt(), 0xFFDBBDF8.toInt(), 0xFF95DCE4.toInt(), 0xFFF7F8F6.toInt(),
         ),
     )
 
@@ -38,15 +38,15 @@ object TerminalPalettes {
         id = "alabaster",
         name = "Alabaster Light",
         isDark = false,
-        background = 0xFFFAFBFD.toInt(),
-        foreground = 0xFF171C26.toInt(),
-        cursor = 0xFF1A56DB.toInt(),
-        selectionBg = 0x441A56DB,
+        background = 0xFFF7F8F6.toInt(),
+        foreground = 0xFF1B1D1B.toInt(),
+        cursor = 0xFF151715.toInt(),
+        selectionBg = 0x33151715,
         ansi16 = intArrayOf(
-            0xFF1F2937.toInt(), 0xFFC53030.toInt(), 0xFF0F7B55.toInt(), 0xFFB45309.toInt(),
-            0xFF1A56DB.toInt(), 0xFF7E22CE.toInt(), 0xFF0E7490.toInt(), 0xFF525E70.toInt(),
-            0xFF6B7280.toInt(), 0xFFDC2626.toInt(), 0xFF059669.toInt(), 0xFFD97706.toInt(),
-            0xFF2563EB.toInt(), 0xFF9333EA.toInt(), 0xFF0891B2.toInt(), 0xFF111827.toInt(),
+            0xFF292C29.toInt(), 0xFFB3302A.toInt(), 0xFF1A7A45.toInt(), 0xFF8F5600.toInt(),
+            0xFF1D5FBF.toInt(), 0xFF7A3FB5.toInt(), 0xFF0C6C7C.toInt(), 0xFF555B54.toInt(),
+            0xFF6B716A.toInt(), 0xFFC9453D.toInt(), 0xFF238A52.toInt(), 0xFFA06200.toInt(),
+            0xFF2F70D0.toInt(), 0xFF8B51C6.toInt(), 0xFF197D8E.toInt(), 0xFF151715.toInt(),
         ),
     )
 
@@ -121,7 +121,7 @@ object TerminalPalettes {
     )
 
     fun choices(appIsDark: Boolean): List<PaletteChoice> = listOf(
-        PaletteChoice(MATCH_APP_ID, "Match App", if (appIsDark) slateDark else alabasterLight),
+        PaletteChoice(MATCH_APP_ID, "Match App", if (appIsDark) graphiteDark else alabasterLight),
         PaletteChoice(obsidian.id, obsidian.name, obsidian),
         PaletteChoice(alabasterLight.id, alabasterLight.name, alabasterLight),
         PaletteChoice(nordic.id, nordic.name, nordic),
@@ -130,12 +130,12 @@ object TerminalPalettes {
     )
 
     fun resolve(id: String, appIsDark: Boolean): TerminalPalette = when (id) {
-        MATCH_APP_ID -> if (appIsDark) slateDark else alabasterLight
+        MATCH_APP_ID -> if (appIsDark) graphiteDark else alabasterLight
         obsidian.id -> obsidian
         alabasterLight.id -> alabasterLight
         nordic.id -> nordic
         gruvboxDark.id -> gruvboxDark
         catppuccinMocha.id -> catppuccinMocha
-        else -> if (appIsDark) slateDark else alabasterLight
+        else -> if (appIsDark) graphiteDark else alabasterLight
     }
 }

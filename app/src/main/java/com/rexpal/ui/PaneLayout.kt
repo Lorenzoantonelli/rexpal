@@ -1,7 +1,26 @@
 package com.rexpal.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector4D
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.rexpal.core.RectFraction
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal fun arrangePanes(
     rects: List<RectFraction>,
@@ -31,4 +50,63 @@ internal fun arrangePanes(
             h = 1f / rows,
         )
     }
+}
+
+private val RectConverter = TwoWayConverter<RectFraction, AnimationVector4D>(
+    { AnimationVector4D(it.x, it.y, it.w, it.h) },
+    { RectFraction(it.v1, it.v2, it.v3, it.v4) },
+)
+
+// Terminal keeps one size until the frame settles so zoom triggers one PTY resize and never stretches text.
+@Composable
+internal fun Modifier.animatedPaneBounds(
+    target: RectFraction,
+    decoration: Modifier,
+    onSettled: () -> Unit,
+): Modifier {
+    val frame = remember { Animatable(target, RectConverter) }
+    var from by remember { mutableStateOf(target) }
+    val settled by rememberUpdatedState(onSettled)
+    LaunchedEffect(target) {
+        from = frame.value
+        frame.animateTo(
+            targetValue = target,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 420f,
+                visibilityThreshold = RectFraction(0.001f, 0.001f, 0.001f, 0.001f),
+            ),
+        )
+        from = target
+        settled()
+    }
+    // Stretch parent by one gap so seams appear only between panes, with no outer margin.
+    fun extent(fraction: Float, parent: Int, gap: Int) = ((fraction * (parent + gap)).roundToInt() - gap).coerceAtLeast(1)
+    // Shared across the two layout passes without mutating Compose state during measure.
+    val parentSize = remember { IntArray(2) }
+    return this
+        .zIndex(if (from != target || target == RectFraction.Full) 1f else 0f)
+        .layout { measurable, constraints ->
+            val gap = 2.dp.roundToPx()
+            parentSize[0] = constraints.maxWidth
+            parentSize[1] = constraints.maxHeight
+            val now = frame.value
+            val placeable = measurable.measure(
+                Constraints.fixed(extent(now.w, parentSize[0], gap), extent(now.h, parentSize[1], gap)),
+            )
+            layout(placeable.width, placeable.height) {
+                placeable.place((now.x * (parentSize[0] + gap)).roundToInt(), (now.y * (parentSize[1] + gap)).roundToInt())
+            }
+        }
+        .then(decoration)
+        .layout { measurable, constraints ->
+            val gap = 2.dp.roundToPx()
+            val content = measurable.measure(
+                Constraints.fixed(
+                    extent(max(from.w, target.w), parentSize[0], gap),
+                    extent(max(from.h, target.h), parentSize[1], gap),
+                ),
+            )
+            layout(constraints.maxWidth, constraints.maxHeight) { content.place(0, 0) }
+        }
 }
