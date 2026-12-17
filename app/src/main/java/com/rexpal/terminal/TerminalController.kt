@@ -23,6 +23,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+data class TerminalCursorState(
+    val cursorY: Int,
+    val cursorVisible: Boolean,
+    val rows: Int,
+    val isScrolledBack: Boolean,
+)
+
 class TerminalController(
     private val control: RexControlClient,
     val sessionId: String,
@@ -48,12 +55,16 @@ class TerminalController(
     @Volatile private var resizeJob: Job? = null
     @Volatile private var pendingVerticalResizeOnly: Boolean = false
     @Volatile private var mouseTrackingCached: Boolean = false
+    @Volatile private var lastRefreshNs: Long = 0L
     @Volatile private var refreshPending = AtomicBoolean(false)
     private val pendingScrollDelta = AtomicInteger(0)
     private val scrollDrainScheduled = AtomicBoolean(false)
 
     private val _frame = MutableStateFlow<TerminalFrame?>(null)
     val frame: StateFlow<TerminalFrame?> = _frame.asStateFlow()
+
+    private val _cursorState = MutableStateFlow<TerminalCursorState?>(null)
+    val cursorState: StateFlow<TerminalCursorState?> = _cursorState.asStateFlow()
 
     private val _isScrolledBack = MutableStateFlow(false)
     val isScrolledBack: StateFlow<Boolean> = _isScrolledBack.asStateFlow()
@@ -361,7 +372,9 @@ class TerminalController(
     private fun scheduleFrameRefresh() {
         if (!refreshPending.compareAndSet(false, true)) return
         scope.launch {
-            delay(16) // Coalesce bursty VT writes to ~60fps without dropping the final state
+            val elapsedMs = (System.nanoTime() - lastRefreshNs) / 1_000_000L
+            val waitMs = (16L - elapsedMs).coerceAtLeast(0L)
+            if (waitMs > 0L) delay(waitMs)
             refreshPending.set(false)
             refreshFrameNow()
         }
@@ -370,11 +383,18 @@ class TerminalController(
     private fun refreshFrameNow() {
         val h = handle
         if (h == 0L || closed.get()) return
+        lastRefreshNs = System.nanoTime()
         mouseTrackingCached = GhosttyBridge.nativeIsMouseTracking(h)
         val raw = GhosttyBridge.nativeReadFrame(h) ?: return
         val parsed = TerminalFrame.parse(raw) ?: return
         _frame.value = parsed
         _isScrolledBack.value = parsed.isScrolledBack
+        _cursorState.value = TerminalCursorState(
+            cursorY = parsed.cursorY,
+            cursorVisible = parsed.cursorVisible,
+            rows = parsed.rows,
+            isScrolledBack = parsed.isScrolledBack,
+        )
     }
 
     private fun clearBitmaps() {

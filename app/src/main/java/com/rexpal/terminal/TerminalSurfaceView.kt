@@ -697,12 +697,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     private fun consumeScrollPixels(dyPx: Float, x: Float, y: Float) {
         val mouseTracking = isMouseTrackingProvider?.invoke() == true
-        // Most TUIs scroll 3 lines per wheel tick, so match visual travel and avoid flooding them.
-        val stepPx = if (mouseTracking) cellHeight * 3f else cellHeight
         scrollAccumY += dyPx
-        val steps = (scrollAccumY / stepPx).toInt()
+        val steps = (scrollAccumY / cellHeight).toInt()
         if (steps != 0) {
-            scrollAccumY -= steps * stepPx
+            scrollAccumY -= steps * cellHeight
             if (mouseTracking) {
                 val (col, row) = pixelToCell(x, y)
                 onScrollWheelMouse?.invoke(steps < 0, col, row, abs(steps).coerceAtMost(5))

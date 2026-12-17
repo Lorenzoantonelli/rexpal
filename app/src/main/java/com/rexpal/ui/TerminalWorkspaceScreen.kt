@@ -212,7 +212,7 @@ fun TerminalWorkspaceScreen(
     val mono = LocalMonoFontFamily.current
     val terminalHaze = rememberHazeState()
 
-    val activeFrame by controller.frame.collectAsState()
+    val cursorState by controller.cursorState.collectAsState()
     val isScrolledBack by controller.isScrolledBack.collectAsState()
     val streamState by controller.streamState.collectAsState()
     val isOwned by controller.isOwnedByUs.collectAsState()
@@ -603,9 +603,9 @@ fun TerminalWorkspaceScreen(
                     }
 
                     // Debounce transient cursor hides during TUI repaints so the slide never twitches.
-                    var stableCursorVisible by remember(activeBlockId) { mutableStateOf(activeFrame?.cursorVisible ?: true) }
-                    LaunchedEffect(activeBlockId, activeFrame?.cursorVisible) {
-                        val vis = activeFrame?.cursorVisible ?: return@LaunchedEffect
+                    var stableCursorVisible by remember(activeBlockId) { mutableStateOf(cursorState?.cursorVisible ?: true) }
+                    LaunchedEffect(activeBlockId, cursorState?.cursorVisible) {
+                        val vis = cursorState?.cursorVisible ?: return@LaunchedEffect
                         if (vis) {
                             stableCursorVisible = true
                         } else {
@@ -614,13 +614,13 @@ fun TerminalWorkspaceScreen(
                         }
                     }
                     var lastPaneAnchorY by remember(activeBlockId) { mutableStateOf<Float?>(null) }
-                    val holdAnchor = activeFrame?.let { it.isScrolledBack || (!it.cursorVisible && stableCursorVisible) } == true
+                    val holdAnchor = cursorState?.let { it.isScrolledBack || (!it.cursorVisible && stableCursorVisible) } == true
                     val rawAnchorY = imeAnchorY(
                         fullHeightPx = fullSizePx.height.toFloat(),
                         paneBounds = focusedBounds,
-                        cursorRow = activeFrame?.cursorY ?: 0,
-                        cursorVisible = activeFrame?.cursorVisible == true,
-                        rowCount = activeFrame?.rows ?: 0,
+                        cursorRow = cursorState?.cursorY ?: 0,
+                        cursorVisible = cursorState?.cursorVisible == true,
+                        rowCount = cursorState?.rows ?: 0,
                         cellHeightPx = activeSurfaceRef?.cellHeightPx ?: 0f,
                         topPaddingPx = activeSurfaceRef?.contentTopPaddingPx ?: 0f,
                         holdAnchorY = if (holdAnchor) lastPaneAnchorY else null,
