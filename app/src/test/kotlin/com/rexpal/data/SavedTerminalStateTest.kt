@@ -21,4 +21,13 @@ class SavedTerminalStateTest {
         assertNull(decodeSavedTerminalState("not json"))
         assertNull(decodeSavedTerminalState("""{"hostId":"h1","sessionId":"s1","windowId":"","blockId":"b1"}"""))
     }
+
+    @Test
+    fun appIconFromKeyFallsBackToDefault() {
+        assertEquals(AppIcon.DEFAULT, AppIcon.fromKey("default"))
+        assertEquals(AppIcon.MONOCHROME_LIGHT, AppIcon.fromKey("monochrome"))
+        assertEquals(AppIcon.MONOCHROME_DARK, AppIcon.fromKey("monochrome_dark"))
+        assertEquals(AppIcon.DEFAULT, AppIcon.fromKey(null))
+        assertEquals(AppIcon.DEFAULT, AppIcon.fromKey("unknown"))
+    }
 }

@@ -1,6 +1,8 @@
 package com.rexpal.data
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import com.rexpal.core.RexHost
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,9 +30,40 @@ enum class CursorShape(val key: String, val label: String) {
     }
 }
 
+enum class AppIcon(val key: String, val label: String, val aliasName: String) {
+    DEFAULT("default", "Rex", "com.rexpal.MainActivityDefault"),
+    MONOCHROME_LIGHT("monochrome", "Light", "com.rexpal.MainActivityMonochrome"),
+    MONOCHROME_DARK("monochrome_dark", "Dark", "com.rexpal.MainActivityMonochromeDark");
+
+    companion object {
+        fun fromKey(key: String?): AppIcon = entries.firstOrNull { it.key == key } ?: DEFAULT
+    }
+}
+
+fun applyAppIcon(context: Context, icon: AppIcon) {
+    val pm = context.packageManager
+    val pkg = context.packageName
+    // Enable the new alias first so the launcher always sees an active entry and preserves placement.
+    pm.setComponentEnabledSetting(
+        ComponentName(pkg, icon.aliasName),
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        PackageManager.DONT_KILL_APP,
+    )
+    for (other in AppIcon.entries) {
+        if (other != icon) {
+            pm.setComponentEnabledSetting(
+                ComponentName(pkg, other.aliasName),
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+    }
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
+    val appIcon: AppIcon = AppIcon.DEFAULT,
     val paletteId: String = "match_app",
     val fontSizeSp: Float = 13f,
     val cursorShape: CursorShape = CursorShape.BLOCK,
@@ -146,6 +179,7 @@ class AppPreferences(context: Context) {
     private fun loadSettings(): AppSettings = AppSettings(
         themeMode = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null)),
         dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
+        appIcon = AppIcon.fromKey(prefs.getString(KEY_APP_ICON, null)),
         paletteId = prefs.getString(KEY_PALETTE_ID, "match_app") ?: "match_app",
         fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, 13f).coerceIn(9f, 24f),
         cursorShape = CursorShape.fromKey(prefs.getString(KEY_CURSOR_SHAPE, null)),
@@ -159,6 +193,7 @@ class AppPreferences(context: Context) {
         prefs.edit()
             .putString(KEY_THEME_MODE, updated.themeMode.key)
             .putBoolean(KEY_DYNAMIC_COLOR, updated.dynamicColor)
+            .putString(KEY_APP_ICON, updated.appIcon.key)
             .putString(KEY_PALETTE_ID, updated.paletteId)
             .putFloat(KEY_FONT_SIZE, updated.fontSizeSp.coerceIn(9f, 24f))
             .putString(KEY_CURSOR_SHAPE, updated.cursorShape.key)
@@ -173,6 +208,7 @@ class AppPreferences(context: Context) {
         private const val KEY_HOSTS = "hosts_v1"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_APP_ICON = "app_icon"
         private const val KEY_PALETTE_ID = "palette_id"
         private const val KEY_FONT_SIZE = "font_size_sp"
         private const val KEY_CURSOR_SHAPE = "cursor_shape"

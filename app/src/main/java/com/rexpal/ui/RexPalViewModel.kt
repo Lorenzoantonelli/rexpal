@@ -16,6 +16,7 @@ import com.rexpal.core.RexHost
 import com.rexpal.core.SessionInfo
 import com.rexpal.core.SplitDirection
 import com.rexpal.core.WindowInfo
+import com.rexpal.data.AppIcon
 import com.rexpal.data.AppPreferences
 import com.rexpal.data.AppSettings
 import com.rexpal.data.CursorShape
@@ -23,6 +24,7 @@ import com.rexpal.data.SavedTerminalState
 import com.rexpal.data.TailscaleDetector
 import com.rexpal.data.TailscaleStatus
 import com.rexpal.data.ThemeMode
+import com.rexpal.data.applyAppIcon
 import com.rexpal.terminal.TerminalController
 import com.rexpal.terminal.TerminalPalettes
 import kotlinx.coroutines.Dispatchers
@@ -674,6 +676,11 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setThemeMode(mode: ThemeMode) = prefs.updateSettings { it.copy(themeMode = mode) }
     fun setDynamicColor(enabled: Boolean) = prefs.updateSettings { it.copy(dynamicColor = enabled) }
+    fun setAppIcon(icon: AppIcon) {
+        if (settings.value.appIcon == icon) return
+        prefs.updateSettings { it.copy(appIcon = icon) }
+        applyAppIcon(getApplication(), icon)
+    }
     fun setCursorShape(shape: CursorShape) = prefs.updateSettings { it.copy(cursorShape = shape) }
     fun setHapticsEnabled(enabled: Boolean) = prefs.updateSettings { it.copy(hapticsEnabled = enabled) }
     fun setKeepScreenOn(enabled: Boolean) = prefs.updateSettings { it.copy(keepScreenOn = enabled) }

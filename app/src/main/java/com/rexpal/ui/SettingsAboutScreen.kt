@@ -75,7 +75,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -94,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rexpal.BuildConfig
 import com.rexpal.R
+import com.rexpal.data.AppIcon
 import com.rexpal.data.AppSettings
 import com.rexpal.data.CursorShape
 import com.rexpal.data.TailscaleDetector
@@ -199,6 +202,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
+    onAppIcon: (AppIcon) -> Unit,
     onPalette: (String) -> Unit,
     onFontSize: (Float) -> Unit,
     onCursorShape: (CursorShape) -> Unit,
@@ -320,6 +324,18 @@ fun SettingsScreen(
                             },
                         )
                     }
+                    Text(
+                        text = "App icon",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+                    )
+                    AppIconPicker(
+                        selected = settings.appIcon,
+                        onSelect = {
+                            haptics.tick()
+                            onAppIcon(it)
+                        },
+                    )
                 }
             }
 
@@ -456,6 +472,7 @@ fun SettingsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
+    appIcon: AppIcon = AppIcon.DEFAULT,
     swipeBackState: SwipeBackState? = null,
     onBack: () -> Unit,
 ) {
@@ -560,16 +577,7 @@ fun AboutScreen(
             item {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(56.dp).clip(MaterialTheme.shapes.large)) {
-                            for (layer in listOf(R.mipmap.ic_launcher_background, R.mipmap.ic_launcher_foreground)) {
-                                Image(
-                                    painter = painterResource(id = layer),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize().scale(1.45f),
-                                )
-                            }
-                        }
+                        AppIconBadge(icon = appIcon, modifier = Modifier.size(56.dp))
                         Spacer(Modifier.width(16.dp))
                         Column {
                             Text("RexPal", style = MaterialTheme.typography.headlineSmall)
@@ -782,6 +790,92 @@ private fun PaletteSwatch(label: String, palette: TerminalPalette, selected: Boo
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
         )
+    }
+}
+
+@Composable
+private fun AppIconPicker(selected: AppIcon, onSelect: (AppIcon) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val stageBrush = Brush.linearGradient(
+        colors = listOf(colors.surfaceContainerHighest, colors.surfaceContainerHigh),
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .selectableGroup(),
+    ) {
+        for (icon in AppIcon.entries) {
+            val isSelected = icon == selected
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MaterialTheme.shapes.medium)
+                    .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(icon) }),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(stageBrush)
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) colors.primary else colors.outlineVariant,
+                            shape = MaterialTheme.shapes.medium,
+                        ),
+                ) {
+                    AppIconBadge(icon = icon, modifier = Modifier.size(56.dp))
+                }
+                Text(
+                    text = icon.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isSelected) colors.onSurface else colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppIconBadge(icon: AppIcon, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.clip(MaterialTheme.shapes.large)) {
+        when (icon) {
+            AppIcon.DEFAULT -> {
+                for (layer in listOf(R.mipmap.ic_launcher_background, R.mipmap.ic_launcher_foreground)) {
+                    Image(
+                        painter = painterResource(id = layer),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().scale(1.45f),
+                    )
+                }
+            }
+            AppIcon.MONOCHROME_LIGHT -> {
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFFD9D9D7)))
+                Image(
+                    painter = painterResource(id = R.mipmap.ic_launcher_monochrome),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = ColorFilter.tint(Color(0xFF30343A)),
+                    modifier = Modifier.fillMaxSize().scale(1.45f),
+                )
+            }
+            AppIcon.MONOCHROME_DARK -> {
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF30343A)))
+                Image(
+                    painter = painterResource(id = R.mipmap.ic_launcher_monochrome),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = ColorFilter.tint(Color(0xFFD9D9D7)),
+                    modifier = Modifier.fillMaxSize().scale(1.45f),
+                )
+            }
+        }
     }
 }
 

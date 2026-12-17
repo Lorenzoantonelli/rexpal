@@ -355,6 +355,7 @@ class MainActivity : ComponentActivity() {
                                                 onOpenAbout = { viewModel.navigateToAbout() },
                                                 onThemeMode = viewModel::setThemeMode,
                                                 onDynamicColor = viewModel::setDynamicColor,
+                                                onAppIcon = viewModel::setAppIcon,
                                                 onPalette = viewModel::setPalette,
                                                 onFontSize = viewModel::setFontSize,
                                                 onCursorShape = viewModel::setCursorShape,
@@ -365,6 +366,7 @@ class MainActivity : ComponentActivity() {
                                         },
                                         foreground = { aboutSwipeState ->
                                             AboutScreen(
+                                                appIcon = settings.appIcon,
                                                 swipeBackState = aboutSwipeState,
                                                 onBack = { viewModel.navigateToSettings() },
                                             )
