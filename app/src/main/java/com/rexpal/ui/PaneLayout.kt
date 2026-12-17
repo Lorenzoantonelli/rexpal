@@ -52,6 +52,37 @@ internal fun arrangePanes(
     }
 }
 
+internal fun imeAnchorY(
+    fullHeightPx: Float,
+    paneBounds: RectFraction,
+    cursorRow: Int,
+    cursorVisible: Boolean,
+    rowCount: Int,
+    cellHeightPx: Float,
+    topPaddingPx: Float,
+    holdAnchorY: Float? = null,
+): Float {
+    if (fullHeightPx <= 0f) return 0f
+    val paneTop = paneBounds.y * fullHeightPx
+    val paneHeight = paneBounds.h * fullHeightPx
+    val paneBottom = paneTop + paneHeight
+    if (holdAnchorY != null) return holdAnchorY.coerceIn(paneTop, paneBottom)
+    if (!cursorVisible || rowCount <= 0) return paneBottom
+    val effectiveCellH = if (cellHeightPx > 0f) cellHeightPx else paneHeight / rowCount
+    val cursorBottom = paneTop + topPaddingPx + (cursorRow.coerceIn(0, rowCount - 1) + 1) * effectiveCellH
+    // Leave 3 rows + bottom padding so TUI footers (agent status bars, tmux/vim) stay visible above the keyboard.
+    return (cursorBottom + effectiveCellH * 3f + topPaddingPx).coerceIn(paneTop, paneBottom)
+}
+
+internal fun imeSlideOffsetPx(
+    anchorYPx: Float,
+    visibleHeightPx: Int,
+    imeOverlapPx: Int,
+): Int {
+    if (imeOverlapPx <= 0) return 0
+    return (anchorYPx - visibleHeightPx).roundToInt().coerceIn(0, imeOverlapPx)
+}
+
 private val RectConverter = TwoWayConverter<RectFraction, AnimationVector4D>(
     { AnimationVector4D(it.x, it.y, it.w, it.h) },
     { RectFraction(it.v1, it.v2, it.v3, it.v4) },

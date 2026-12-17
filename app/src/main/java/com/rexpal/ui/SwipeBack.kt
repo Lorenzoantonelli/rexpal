@@ -176,7 +176,11 @@ fun SwipeBackCardHost(
     foreground: @Composable (SwipeBackState) -> Unit,
 ) {
     val density = LocalDensity.current
-    var hasEntered by rememberSaveable(showForeground) { mutableStateOf(false) }
+    // Skip the slide-in transition when reopening directly into a restored foreground screen.
+    val skipNextEnter = remember { booleanArrayOf(showForeground) }
+    var hasEntered by rememberSaveable(showForeground) {
+        mutableStateOf(skipNextEnter[0].also { skipNextEnter[0] = false })
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)

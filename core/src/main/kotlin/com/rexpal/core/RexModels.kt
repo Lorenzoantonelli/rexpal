@@ -133,6 +133,7 @@ data class HostSnapshot(
     val endpoint: ResolvedEndpoint?,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val sessions: List<SessionInfo> = emptyList(),
+    val sessionsSynced: Boolean = false,
 ) {
     val listsSessions: Boolean
         get() = connectionState is ConnectionState.Connected || (

@@ -39,6 +39,45 @@ data class AppSettings(
     val alwaysShowQuickKeys: Boolean = false,
 )
 
+data class SavedTerminalState(
+    val hostId: String,
+    val sessionId: String,
+    val windowId: String,
+    val blockId: String,
+    val zoomedBlockId: String? = null,
+)
+
+internal fun encodeSavedTerminalState(state: SavedTerminalState): String =
+    JSONObject()
+        .put("hostId", state.hostId)
+        .put("sessionId", state.sessionId)
+        .put("windowId", state.windowId)
+        .put("blockId", state.blockId)
+        .apply { if (state.zoomedBlockId != null) put("zoomedBlockId", state.zoomedBlockId) }
+        .toString()
+
+internal fun decodeSavedTerminalState(raw: String?): SavedTerminalState? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching {
+        val o = JSONObject(raw)
+        val hostId = o.optString("hostId")
+        val sessionId = o.optString("sessionId")
+        val windowId = o.optString("windowId")
+        val blockId = o.optString("blockId")
+        if (hostId.isBlank() || sessionId.isBlank() || windowId.isBlank() || blockId.isBlank()) {
+            null
+        } else {
+            SavedTerminalState(
+                hostId = hostId,
+                sessionId = sessionId,
+                windowId = windowId,
+                blockId = blockId,
+                zoomedBlockId = o.optString("zoomedBlockId").takeIf { it.isNotBlank() },
+            )
+        }
+    }.getOrNull()
+}
+
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("rexpal_prefs", Context.MODE_PRIVATE)
 
@@ -91,6 +130,19 @@ class AppPreferences(context: Context) {
         saveHosts(_hosts.value.filterNot { it.id == hostId })
     }
 
+    fun loadTerminalState(): SavedTerminalState? =
+        decodeSavedTerminalState(prefs.getString(KEY_SAVED_TERMINAL, null))
+
+    fun saveTerminalState(state: SavedTerminalState?) {
+        val editor = prefs.edit()
+        if (state == null) {
+            editor.remove(KEY_SAVED_TERMINAL)
+        } else {
+            editor.putString(KEY_SAVED_TERMINAL, encodeSavedTerminalState(state))
+        }
+        editor.apply()
+    }
+
     private fun loadSettings(): AppSettings = AppSettings(
         themeMode = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null)),
         dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
@@ -127,5 +179,6 @@ class AppPreferences(context: Context) {
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_KEEP_AWAKE = "keep_screen_on"
         private const val KEY_ALWAYS_SHOW_QUICK_KEYS = "always_show_quick_keys"
+        private const val KEY_SAVED_TERMINAL = "saved_terminal_v1"
     }
 }

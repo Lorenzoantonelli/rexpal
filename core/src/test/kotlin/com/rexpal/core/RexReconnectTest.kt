@@ -385,4 +385,121 @@ class RexReconnectTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun sessionsSyncedStaysFalseUntilViewsFinishLoadingAndResetsOnReconnect(): Unit = runBlocking {
+        val releaseView = AtomicBoolean(false)
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) { sockets.add(webSocket) }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val msg = JSONObject(text)
+                        if (msg.optString("type") == "hello") {
+                            webSocket.send("""{"type":"welcome","api_revision":19,"client":{"id":"c1"}}""")
+                            return
+                        }
+                        val id = msg.getString("id")
+                        when (msg.getString("method")) {
+                            "session.bootstrap" -> webSocket.send(
+                                """{"type":"response","id":"$id","payload":{"sessions":[{"session_id":"s1"}]}}""",
+                            )
+                            "session.view" -> Thread {
+                                while (!releaseView.get()) Thread.sleep(10)
+                                webSocket.send(
+                                    """{"type":"response","id":"$id","payload":{"windows":[{"window_id":"w1","layers":[{"blocks":[{"block_id":"b1"}]}]}]}}""",
+                                )
+                            }.start()
+                            else -> webSocket.send("""{"type":"response","id":"$id","payload":{}}""")
+                        }
+                    }
+                },
+            )
+        }
+        server.start()
+        val host = RexHost("h1", "Local", "127.0.0.1:${server.port}")
+        val client = RexControlClient(host, RexAddressResolver.resolve(host.address).getOrThrow())
+        try {
+            client.connect()
+            withTimeout(5_000) { client.connectionState.first { it is ConnectionState.Connected } }
+            withTimeout(5_000) { client.sessions.first { it.any { s -> s.sessionId == "s1" } } }
+            // Connected and session listed, but windows have not arrived yet -> must NOT claim synced.
+            assertEquals(false, client.sessionsSynced.value)
+
+            releaseView.set(true)
+            withTimeout(5_000) { client.sessionsSynced.first { it } }
+            assertEquals("w1", client.sessions.value.first().windows.first().windowId)
+
+            // Reconnect must reset sessionsSynced until the fresh bootstrap finishes.
+            releaseView.set(false)
+            client.retryNow()
+            assertEquals(false, client.sessionsSynced.value)
+            releaseView.set(true)
+            withTimeout(5_000) { client.sessionsSynced.first { it } }
+        } finally {
+            client.disconnect()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun writeQueueCoalescesBurstsPerPaneAndPreservesCrossPaneOrder(): Unit = runBlocking {
+        val writes = CopyOnWriteArrayList<Pair<String, String>>()
+        val releaseFirst = AtomicBoolean(false)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val msg = JSONObject(text)
+                        if (msg.optString("type") == "hello") {
+                            webSocket.send("""{"type":"welcome","api_revision":19,"client":{"id":"c1"}}""")
+                            return
+                        }
+                        val id = msg.getString("id")
+                        when (msg.getString("method")) {
+                            "session.bootstrap" -> webSocket.send("""{"type":"response","id":"$id","payload":{"sessions":[]}}""")
+                            "com.superlogical.terminal.write" -> {
+                                val p = msg.getJSONObject("payload")
+                                val blockId = p.getString("block_id")
+                                val data = p.getJSONObject("args").getString("data")
+                                val isFirst = writes.isEmpty()
+                                writes.add(blockId to data)
+                                Thread {
+                                    if (isFirst) while (!releaseFirst.get()) Thread.sleep(10)
+                                    webSocket.send("""{"type":"response","id":"$id","payload":{}}""")
+                                }.start()
+                            }
+                            else -> webSocket.send("""{"type":"response","id":"$id","payload":{}}""")
+                        }
+                    }
+                },
+            )
+        }
+        server.start()
+        val host = RexHost("h1", "Local", "127.0.0.1:${server.port}")
+        val client = RexControlClient(host, RexAddressResolver.resolve(host.address).getOrThrow())
+        try {
+            client.connect()
+            withTimeout(5_000) { client.connectionState.first { it is ConnectionState.Connected } }
+
+            // First write stays in flight while a burst of wheel ticks queues up for b1, then a write for b2.
+            client.enqueueWrite("s1", "b1", "A")
+            withTimeout(5_000) { while (writes.isEmpty()) delay(10) }
+            repeat(5) { client.enqueueWrite("s1", "b1", "W") }
+            client.enqueueWrite("s1", "b2", "X")
+            client.enqueueWrite("s1", "b1", "Z")
+            releaseFirst.set(true)
+
+            withTimeout(5_000) { while (writes.size < 4) delay(10) }
+            assertEquals(listOf("b1" to "A", "b1" to "WWWWW", "b2" to "X", "b1" to "Z"), writes.toList())
+        } finally {
+            client.disconnect()
+            server.shutdown()
+        }
+    }
 }

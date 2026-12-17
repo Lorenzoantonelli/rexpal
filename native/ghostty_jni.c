@@ -21,6 +21,7 @@ static jmethodID g_decode_png_mid = NULL;
 
 typedef struct {
     pthread_mutex_t lock;
+    pthread_mutex_t render_lock;
     GhosttyTerminal term;
     GhosttyRenderState render_state;
     GhosttyRenderStateRowIterator row_iter;
@@ -178,6 +179,7 @@ JNIEXPORT jlong JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeCreate(
     if (!ctx) return 0;
 
     pthread_mutex_init(&ctx->lock, NULL);
+    pthread_mutex_init(&ctx->render_lock, NULL);
     uint16_t c = (uint16_t)(cols > 0 ? cols : 80);
     uint16_t r = (uint16_t)(rows > 0 ? rows : 24);
 
@@ -191,6 +193,7 @@ JNIEXPORT jlong JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeCreate(
         if (ctx->row_iter) ghostty_render_state_row_iterator_free(ctx->row_iter);
         if (ctx->render_state) ghostty_render_state_free(ctx->render_state);
         if (ctx->term) ghostty_terminal_free(ctx->term);
+        pthread_mutex_destroy(&ctx->render_lock);
         pthread_mutex_destroy(&ctx->lock);
         free(ctx);
         return 0;
@@ -210,6 +213,8 @@ JNIEXPORT void JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeDestroy(
     RexTerminalCtx* ctx = (RexTerminalCtx*)(intptr_t)handle;
     if (!ctx) return;
 
+    // Always lock render_lock before lock to match nativeReadFrame and prevent deadlock.
+    pthread_mutex_lock(&ctx->render_lock);
     pthread_mutex_lock(&ctx->lock);
     if (ctx->img_iter) ghostty_render_state_image_iterator_free(ctx->img_iter);
     if (ctx->row_cells) ghostty_render_state_row_cells_free(ctx->row_cells);
@@ -218,6 +223,8 @@ JNIEXPORT void JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeDestroy(
     if (ctx->term) ghostty_terminal_free(ctx->term);
     ctx->term = NULL;
     pthread_mutex_unlock(&ctx->lock);
+    pthread_mutex_unlock(&ctx->render_lock);
+    pthread_mutex_destroy(&ctx->render_lock);
     pthread_mutex_destroy(&ctx->lock);
     free(ctx);
 }
@@ -597,14 +604,17 @@ JNIEXPORT jintArray JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeReadFra
     RexTerminalCtx* ctx = (RexTerminalCtx*)(intptr_t)handle;
     if (!ctx) return NULL;
 
+    pthread_mutex_lock(&ctx->render_lock);
     pthread_mutex_lock(&ctx->lock);
     if (!ctx->term) {
         pthread_mutex_unlock(&ctx->lock);
+        pthread_mutex_unlock(&ctx->render_lock);
         return NULL;
     }
 
     if (ghostty_render_state_begin_update(ctx->render_state, ctx->term) != GHOSTTY_SUCCESS) {
         pthread_mutex_unlock(&ctx->lock);
+        pthread_mutex_unlock(&ctx->render_lock);
         return NULL;
     }
 
@@ -617,7 +627,10 @@ JNIEXPORT jintArray JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeReadFra
     uint16_t cols = 0, rows = 0;
     ghostty_render_state_get(ctx->render_state, GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
     ghostty_render_state_get(ctx->render_state, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
-    if (cols == 0 || rows == 0) return NULL;
+    if (cols == 0 || rows == 0) {
+        pthread_mutex_unlock(&ctx->render_lock);
+        return NULL;
+    }
 
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(ctx->render_state, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
@@ -633,7 +646,10 @@ JNIEXPORT jintArray JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeReadFra
 
     size_t cell_count = (size_t)cols * (size_t)rows;
     jint* cells_buf = (jint*)calloc(cell_count * 4u, sizeof(jint));
-    if (!cells_buf) return NULL;
+    if (!cells_buf) {
+        pthread_mutex_unlock(&ctx->render_lock);
+        return NULL;
+    }
 
     IntVec extra_graphemes = { 0 };
     IntVec placements = { 0 };
@@ -750,6 +766,7 @@ JNIEXPORT jintArray JNICALL Java_com_rexpal_terminal_GhosttyBridge_nativeReadFra
     }
 
     ghostty_render_state_clean(ctx->render_state);
+    pthread_mutex_unlock(&ctx->render_lock);
 
     size_t header_len = 14u;
     size_t cells_ints = cell_count * 4u;

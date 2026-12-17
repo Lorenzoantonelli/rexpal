@@ -19,6 +19,7 @@ import com.rexpal.core.WindowInfo
 import com.rexpal.data.AppPreferences
 import com.rexpal.data.AppSettings
 import com.rexpal.data.CursorShape
+import com.rexpal.data.SavedTerminalState
 import com.rexpal.data.TailscaleDetector
 import com.rexpal.data.TailscaleStatus
 import com.rexpal.data.ThemeMode
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -150,8 +152,11 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
     private var appIsDark = true
 
     init {
+        // Connect saved hosts and restore the active terminal synchronously so Frame 1 never flashes Hub.
+        syncClients(hosts.value)
+        restoreSavedTerminal()
         viewModelScope.launch {
-            hosts.collect { syncClients(it) }
+            hosts.drop(1).collect { syncClients(it) }
         }
         viewModelScope.launch {
             TailscaleDetector.observeNetworkChanges(application).collect { checkConnections() }
@@ -183,6 +188,45 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        viewModelScope.launch {
+            combine(_currentScreen, _activeTarget, _zoomedBlockId) { screen, target, zoomed ->
+                Triple(screen, target, zoomed)
+            }.drop(1).collect { (screen, target, zoomed) ->
+                when (screen) {
+                    AppScreen.TERMINAL -> prefs.saveTerminalState(
+                        target?.let {
+                            SavedTerminalState(
+                                hostId = it.hostId,
+                                sessionId = it.sessionId,
+                                windowId = it.windowId,
+                                blockId = it.blockId,
+                                zoomedBlockId = zoomed,
+                            )
+                        },
+                    )
+                    AppScreen.HUB -> prefs.saveTerminalState(null)
+                    AppScreen.SETTINGS, AppScreen.ABOUT -> Unit
+                }
+            }
+        }
+    }
+
+    private fun restoreSavedTerminal() {
+        val saved = prefs.loadTerminalState() ?: return
+        if (!clients.containsKey(saved.hostId)) {
+            prefs.saveTerminalState(null)
+            return
+        }
+        val target = ActiveTerminalTarget(
+            hostId = saved.hostId,
+            sessionId = saved.sessionId,
+            windowId = saved.windowId,
+            blockId = saved.blockId,
+        )
+        _zoomedBlockId.value = saved.zoomedBlockId
+        _activeTarget.value = target
+        syncActiveWindowControllers(target, saved.zoomedBlockId)
+        _currentScreen.value = AppScreen.TERMINAL
     }
 
     fun updateAppDarkFlag(isDark: Boolean) {
@@ -236,8 +280,8 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
             )
             clients[host.id] = client
             clientJobs[host.id] = viewModelScope.launch {
-                combine(client.connectionState, client.sessions) { conn, sessions ->
-                    HostSnapshot(host, endpoint, conn, sessions)
+                combine(client.connectionState, client.sessions, client.sessionsSynced) { conn, sessions, synced ->
+                    HostSnapshot(host, endpoint, conn, sessions, sessionsSynced = synced)
                 }.collect { snap ->
                     hostSnapshotsMap.value = hostSnapshotsMap.value + (host.id to snap)
                 }
@@ -341,8 +385,8 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         val client = clients[target.hostId] ?: return
         val snapshot = hostSnapshots.value.firstOrNull { it.host.id == target.hostId }
 
-        // Reconcile against live server state so exited panes/tabs/sessions close automatically.
-        if (snapshot?.connectionState is ConnectionState.Connected) {
+        // Reconcile only after initial bootstrap completes so cold starts and reconnects never bounce to Hub.
+        if (snapshot?.connectionState is ConnectionState.Connected && snapshot.sessionsSynced) {
             val session = snapshot.sessions.firstOrNull { it.sessionId == target.sessionId }
             if (session == null) {
                 closeActiveTerminal()
@@ -383,7 +427,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         val window = findWindow(target.hostId, target.sessionId, target.windowId)
         val tiledPanes = window?.panes?.filterNot { it.isFloating }.orEmpty()
 
-        if (zoomedBlockId != null && (tiledPanes.size <= 1 || tiledPanes.none { it.blockId == zoomedBlockId })) {
+        if (window != null && zoomedBlockId != null && (tiledPanes.size <= 1 || tiledPanes.none { it.blockId == zoomedBlockId })) {
             _zoomedBlockId.value = null
         }
 

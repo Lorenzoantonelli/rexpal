@@ -90,6 +90,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private var baselineOffset: Float = 26f
     private var topPaddingPx: Float = 0f
     private var sidePaddingPx: Float = 0f
+    private var canBatchAsciiRuns: Boolean = true
+    private val drawRunBuf = StringBuilder(128)
 
     private enum class TwoFingerMode {
         NONE,
@@ -133,6 +135,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var canZoom: Boolean = false
     var isActivePane: Boolean = true
     var canSwipeBack: Boolean = false
+    val cellHeightPx: Float get() = cellHeight
+    val contentTopPaddingPx: Float get() = topPaddingPx
 
     private val scroller = OverScroller(context)
     private var lastFlingY = 0
@@ -141,7 +145,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onSendText: ((String) -> Unit)? = null
     var onGridMeasured: ((cols: Int, rows: Int, cellW: Int, cellH: Int) -> Unit)? = null
     var onScrollLines: ((Int) -> Unit)? = null
-    var onScrollWheelMouse: ((up: Boolean, col: Int, row: Int) -> Unit)? = null
+    var onScrollWheelMouse: ((up: Boolean, col: Int, row: Int, count: Int) -> Unit)? = null
     var isMouseTrackingProvider: (() -> Boolean)? = null
     var onFontSizeChanged: ((Float) -> Unit)? = null
     var onPaneFocused: (() -> Unit)? = null
@@ -263,7 +267,9 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, resources.displayMetrics)
         textPaint.textSize = px
         textPaint.typeface = typefaces.regular
-        cellWidth = textPaint.measureText("M").coerceAtLeast(8f)
+        val measuredM = textPaint.measureText("M")
+        canBatchAsciiRuns = measuredM >= 8f
+        cellWidth = measuredM.coerceAtLeast(8f)
         val fm = textPaint.fontMetrics
         cellHeight = ceil((fm.descent - fm.ascent + fm.leading).toDouble()).toFloat().coerceAtLeast(14f)
         baselineOffset = -fm.ascent
@@ -357,6 +363,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean {
                 if (!scroller.isFinished) scroller.forceFinished(true)
+                scrollAccumY = 0f
                 upwardScrollDragPx = 0f
                 dismissedImeThisGesture = false
                 onTouchInteraction?.invoke()
@@ -414,12 +421,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                         hideKeyboard()
                     }
                 }
-                scrollAccumY += distanceY
-                val lines = (scrollAccumY / cellHeight).toInt()
-                if (lines != 0) {
-                    scrollAccumY -= lines * cellHeight
-                    dispatchVerticalScroll(lines, e2.x, e2.y)
-                }
+                consumeScrollPixels(distanceY, e2.x, e2.y)
                 return true
             }
 
@@ -688,25 +690,25 @@ class TerminalSurfaceView(context: Context) : View(context) {
             val curY = scroller.currY
             val dy = curY - lastFlingY
             lastFlingY = curY
-            scrollAccumY += dy
-            val lines = (scrollAccumY / cellHeight).toInt()
-            if (lines != 0) {
-                scrollAccumY -= lines * cellHeight
-                dispatchVerticalScroll(lines, width / 2f, height / 2f)
-            }
+            consumeScrollPixels(dy.toFloat(), width / 2f, height / 2f)
             postInvalidateOnAnimation()
         }
     }
 
-    private fun dispatchVerticalScroll(deltaRows: Int, x: Float, y: Float) {
-        if (isMouseTrackingProvider?.invoke() == true) {
-            val (col, row) = pixelToCell(x, y)
-            val up = deltaRows < 0
-            repeat(abs(deltaRows).coerceAtMost(5)) {
-                onScrollWheelMouse?.invoke(up, col, row)
+    private fun consumeScrollPixels(dyPx: Float, x: Float, y: Float) {
+        val mouseTracking = isMouseTrackingProvider?.invoke() == true
+        // Most TUIs scroll 3 lines per wheel tick, so match visual travel and avoid flooding them.
+        val stepPx = if (mouseTracking) cellHeight * 3f else cellHeight
+        scrollAccumY += dyPx
+        val steps = (scrollAccumY / stepPx).toInt()
+        if (steps != 0) {
+            scrollAccumY -= steps * stepPx
+            if (mouseTracking) {
+                val (col, row) = pixelToCell(x, y)
+                onScrollWheelMouse?.invoke(steps < 0, col, row, abs(steps).coerceAtMost(5))
+            } else {
+                onScrollLines?.invoke(steps)
             }
-        } else {
-            onScrollLines?.invoke(deltaRows)
         }
     }
 
@@ -795,21 +797,51 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val rows = f.rows
         val sel = selection
 
-        // 1. Cell backgrounds & selection highlights
+        // 1. Cell backgrounds & selection highlights (batched per row)
+        val normSel = sel?.normalized()
         for (r in 0 until rows) {
             val top = topPaddingPx + r * cellHeight
             val bottom = top + cellHeight
+            var bgRunStart = -1
+            var bgRunColor = 0
             for (c in 0 until cols) {
                 val bg = f.cellBg(r, c)
-                if (bg != 0 && bg != canvasBg) {
-                    bgPaint.color = bg
-                    val left = sidePaddingPx + c * cellWidth
-                    canvas.drawRect(left, top, left + cellWidth + 0.5f, bottom + 0.5f, bgPaint)
+                val visibleBg = if (bg != 0 && bg != canvasBg) bg else 0
+                if (visibleBg != bgRunColor) {
+                    if (bgRunColor != 0 && bgRunStart >= 0) {
+                        bgPaint.color = bgRunColor
+                        canvas.drawRect(
+                            sidePaddingPx + bgRunStart * cellWidth,
+                            top,
+                            sidePaddingPx + c * cellWidth + 0.5f,
+                            bottom + 0.5f,
+                            bgPaint,
+                        )
+                    }
+                    bgRunStart = if (visibleBg != 0) c else -1
+                    bgRunColor = visibleBg
                 }
-                if (sel != null && sel.contains(r, c)) {
-                    val left = sidePaddingPx + c * cellWidth
-                    canvas.drawRect(left, top, left + cellWidth + 0.5f, bottom, selectionPaint)
-                }
+            }
+            if (bgRunColor != 0 && bgRunStart >= 0) {
+                bgPaint.color = bgRunColor
+                canvas.drawRect(
+                    sidePaddingPx + bgRunStart * cellWidth,
+                    top,
+                    sidePaddingPx + cols * cellWidth + 0.5f,
+                    bottom + 0.5f,
+                    bgPaint,
+                )
+            }
+            if (normSel != null && r in normSel.startRow..normSel.endRow) {
+                val c0 = (if (r == normSel.startRow) normSel.startCol else 0).coerceIn(0, cols - 1)
+                val c1 = (if (r == normSel.endRow) normSel.endCol else cols - 1).coerceIn(c0, cols - 1)
+                canvas.drawRect(
+                    sidePaddingPx + c0 * cellWidth,
+                    top,
+                    sidePaddingPx + (c1 + 1) * cellWidth,
+                    bottom,
+                    selectionPaint,
+                )
             }
         }
 
@@ -834,58 +866,99 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
         }
 
-        // 3. Text glyphs & decorations
-        val sb = StringBuilder(8)
+        // 3. Text glyphs & decorations (batch contiguous same-style ASCII runs per row)
+        val sb = drawRunBuf
+        fun applyTextStyle(fg: Int, styleKey: Int) {
+            textPaint.typeface = when (styleKey and 3) {
+                3 -> typefaces.boldItalic
+                1 -> typefaces.bold
+                2 -> typefaces.italic
+                else -> typefaces.regular
+            }
+            textPaint.color = fg
+            textPaint.alpha = if ((styleKey and 4) != 0) 150 else 255
+        }
         for (r in 0 until rows) {
             val top = topPaddingPx + r * cellHeight
             val baseline = top + baselineOffset
+            var runStartCol = -1
+            var runFg = 0
+            var runStyleKey = 0
+            sb.setLength(0)
+
+            fun flushRun() {
+                if (runStartCol < 0) return
+                var end = sb.length
+                while (end > 0 && sb[end - 1] == ' ') end--
+                if (end > 0) {
+                    applyTextStyle(runFg, runStyleKey)
+                    canvas.drawText(sb, 0, end, sidePaddingPx + runStartCol * cellWidth, baseline, textPaint)
+                }
+                runStartCol = -1
+                sb.setLength(0)
+            }
+
             for (c in 0 until cols) {
                 val idx = r * cols + c
                 val flags = f.cells[idx * 4 + 3]
-                if ((flags and TerminalFrame.FLAG_TAIL) != 0) continue
-                if ((flags and TerminalFrame.FLAG_INVISIBLE) != 0) continue
+                if ((flags and TerminalFrame.FLAG_TAIL) != 0 || (flags and TerminalFrame.FLAG_INVISIBLE) != 0) {
+                    flushRun()
+                    continue
+                }
 
                 val cp = f.cells[idx * 4]
                 val fg = f.cells[idx * 4 + 1]
-                val bold = (flags and TerminalFrame.FLAG_BOLD) != 0
-                val italic = (flags and TerminalFrame.FLAG_ITALIC) != 0
-                val faint = (flags and TerminalFrame.FLAG_FAINT) != 0
+                val styleKey =
+                    (if ((flags and TerminalFrame.FLAG_BOLD) != 0) 1 else 0) or
+                    (if ((flags and TerminalFrame.FLAG_ITALIC) != 0) 2 else 0) or
+                    (if ((flags and TerminalFrame.FLAG_FAINT) != 0) 4 else 0)
                 val underline = (flags and TerminalFrame.UNDERLINE_MASK) != 0 || (flags and TerminalFrame.FLAG_HYPERLINK) != 0
                 val strike = (flags and TerminalFrame.FLAG_STRIKETHROUGH) != 0
-                val widthCells = if ((flags and TerminalFrame.FLAG_WIDE) != 0) 2 else 1
-                val left = sidePaddingPx + c * cellWidth
 
-                if (cp != 0 && cp != 0x20) {
-                    textPaint.typeface = when {
-                        bold && italic -> typefaces.boldItalic
-                        bold -> typefaces.bold
-                        italic -> typefaces.italic
-                        else -> typefaces.regular
+                if (cp == 0 || cp == 0x20) {
+                    if (runStartCol >= 0) sb.append(' ')
+                } else if (
+                    canBatchAsciiRuns &&
+                    cp in 0x21..0x7E &&
+                    (flags and TerminalFrame.FLAG_WIDE) == 0 &&
+                    !f.extraGraphemes.containsKey(idx)
+                ) {
+                    if (runStartCol >= 0 && runFg == fg && runStyleKey == styleKey) {
+                        sb.append(cp.toChar())
+                    } else {
+                        flushRun()
+                        runStartCol = c
+                        runFg = fg
+                        runStyleKey = styleKey
+                        sb.append(cp.toChar())
                     }
-                    textPaint.color = fg
-                    textPaint.alpha = if (faint) 150 else 255
-
-                    sb.setLength(0)
+                } else {
+                    flushRun()
+                    applyTextStyle(fg, styleKey)
                     sb.appendCodePoint(cp)
                     f.extraGraphemes[idx]?.forEach { extra -> sb.appendCodePoint(extra) }
-                    canvas.drawText(sb, 0, sb.length, left, baseline, textPaint)
+                    canvas.drawText(sb, 0, sb.length, sidePaddingPx + c * cellWidth, baseline, textPaint)
+                    sb.setLength(0)
                 }
 
-                if (underline) {
+                if (underline || strike) {
+                    val left = sidePaddingPx + c * cellWidth
+                    val widthCells = if ((flags and TerminalFrame.FLAG_WIDE) != 0) 2 else 1
                     decorPaint.color = fg
-                    decorPaint.alpha = if ((flags and TerminalFrame.FLAG_HYPERLINK) != 0) 170 else 230
                     decorPaint.strokeWidth = (cellHeight * 0.06f).coerceAtLeast(1.5f)
-                    val uy = top + cellHeight - decorPaint.strokeWidth * 1.5f
-                    canvas.drawLine(left, uy, left + cellWidth * widthCells, uy, decorPaint)
-                }
-                if (strike) {
-                    decorPaint.color = fg
-                    decorPaint.alpha = 210
-                    decorPaint.strokeWidth = (cellHeight * 0.06f).coerceAtLeast(1.5f)
-                    val sy = top + cellHeight * 0.52f
-                    canvas.drawLine(left, sy, left + cellWidth * widthCells, sy, decorPaint)
+                    if (underline) {
+                        decorPaint.alpha = if ((flags and TerminalFrame.FLAG_HYPERLINK) != 0) 170 else 230
+                        val uy = top + cellHeight - decorPaint.strokeWidth * 1.5f
+                        canvas.drawLine(left, uy, left + cellWidth * widthCells, uy, decorPaint)
+                    }
+                    if (strike) {
+                        decorPaint.alpha = 210
+                        val sy = top + cellHeight * 0.52f
+                        canvas.drawLine(left, sy, left + cellWidth * widthCells, sy, decorPaint)
+                    }
                 }
             }
+            flushRun()
         }
 
         // 4. Cursor

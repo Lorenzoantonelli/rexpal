@@ -58,4 +58,108 @@ class PaneLayoutTest {
         // With positive width and clamped height=1, a wide strip prefers more columns than rows.
         assertTrue(placed.all { it.h == 1f })
     }
+
+    @Test
+    fun cursorNearTopDoesNotSlideWhenKeyboardOpens() {
+        val anchor = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = RectFraction.Full,
+            cursorRow = 1,
+            cursorVisible = true,
+            rowCount = 45,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+        )
+        assertEquals(0, imeSlideOffsetPx(anchor, visibleHeightPx = 1200, imeOverlapPx = 800))
+    }
+
+    @Test
+    fun cursorNearBottomSlidesFullImeHeightIncludingFooterRoom() {
+        // Cursor 3 rows above bottom (like a coding agent prompt above a status footer) slides full IME height.
+        val anchor = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = RectFraction.Full,
+            cursorRow = 41,
+            cursorVisible = true,
+            rowCount = 45,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+        )
+        assertEquals(2000f, anchor, 0.5f)
+        assertEquals(800, imeSlideOffsetPx(anchor, visibleHeightPx = 1200, imeOverlapPx = 800))
+    }
+
+    @Test
+    fun cursorMidScreenSlidesOnlyEnoughToClearKeyboard() {
+        val anchor = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = RectFraction.Full,
+            cursorRow = 30,
+            cursorVisible = true,
+            rowCount = 45,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+        )
+        // 12 + (30 + 1 + 3) * 44 + 12 = 1520; visibleHeight = 1200 -> slide 320px.
+        assertEquals(320, imeSlideOffsetPx(anchor, visibleHeightPx = 1200, imeOverlapPx = 800))
+    }
+
+    @Test
+    fun hiddenCursorAnchorsToFocusedPaneBottomAndHoldPreservesAnchor() {
+        val bottomHalf = RectFraction(x = 0f, y = 0.5f, w = 1f, h = 0.5f)
+        val hidden = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = bottomHalf,
+            cursorRow = 0,
+            cursorVisible = false,
+            rowCount = 22,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+        )
+        assertEquals(2000f, hidden, 0.5f)
+        assertEquals(800, imeSlideOffsetPx(hidden, visibleHeightPx = 1200, imeOverlapPx = 800))
+
+        val held = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = bottomHalf,
+            cursorRow = 0,
+            cursorVisible = false,
+            rowCount = 22,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+            holdAnchorY = 1400f,
+        )
+        assertEquals(1400f, held, 0.5f)
+        assertEquals(200, imeSlideOffsetPx(held, visibleHeightPx = 1200, imeOverlapPx = 800))
+    }
+
+    @Test
+    fun topSplitFocusedStaysPutWhileBottomSplitSlidesUp() {
+        val topHalf = RectFraction(x = 0f, y = 0f, w = 1f, h = 0.5f)
+        val bottomHalf = RectFraction(x = 0f, y = 0.5f, w = 1f, h = 0.5f)
+
+        val topAnchor = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = topHalf,
+            cursorRow = 21,
+            cursorVisible = true,
+            rowCount = 22,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+        )
+        assertEquals(0, imeSlideOffsetPx(topAnchor, visibleHeightPx = 1200, imeOverlapPx = 800))
+
+        val bottomAnchor = imeAnchorY(
+            fullHeightPx = 2000f,
+            paneBounds = bottomHalf,
+            cursorRow = 10,
+            cursorVisible = true,
+            rowCount = 22,
+            cellHeightPx = 44f,
+            topPaddingPx = 12f,
+        )
+        // paneTop(1000) + 12 + (10 + 1 + 3) * 44 + 12 = 1640 -> slide 440px.
+        assertEquals(440, imeSlideOffsetPx(bottomAnchor, visibleHeightPx = 1200, imeOverlapPx = 800))
+        assertEquals(0, imeSlideOffsetPx(bottomAnchor, visibleHeightPx = 2000, imeOverlapPx = 0))
+    }
 }

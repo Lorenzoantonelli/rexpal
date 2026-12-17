@@ -96,6 +96,9 @@ class RexControlClient(
     private val _sessions = MutableStateFlow<List<SessionInfo>>(emptyList())
     val sessions: StateFlow<List<SessionInfo>> = _sessions.asStateFlow()
 
+    private val _sessionsSynced = MutableStateFlow(false)
+    val sessionsSynced: StateFlow<Boolean> = _sessionsSynced.asStateFlow()
+
     private val sessionMap = ConcurrentHashMap<String, SessionInfo>()
     private val metadataCache = ConcurrentHashMap<String, PaneMetadata>()
 
@@ -120,19 +123,34 @@ class RexControlClient(
     init {
         // Strict FIFO serialization for terminal writes, because Rex executes terminal.write concurrently.
         scope.launch {
-            for (item in writeQueue) {
+            var carry: WriteItem? = null
+            while (true) {
+                val first = carry ?: writeQueue.receiveCatching().getOrNull() ?: break
+                carry = null
+                val combined = StringBuilder(first.text)
+                // Coalesce queued bursts (e.g. mouse-wheel flings) for the same pane into one RPC.
+                while (combined.length < 32_768) {
+                    val next = writeQueue.tryReceive().getOrNull() ?: break
+                    if (next.sessionId == first.sessionId && next.blockId == first.blockId) {
+                        combined.append(next.text)
+                    } else {
+                        carry = next
+                        break
+                    }
+                }
+                val text = combined.toString()
                 val limit = ((serverInfo?.maxMessageBytes ?: 65_536) / 4).coerceAtLeast(4096)
                 var offset = 0
-                while (offset < item.text.length) {
-                    val end = min(offset + limit, item.text.length)
-                    val chunk = item.text.substring(offset, end)
+                while (offset < text.length) {
+                    val end = min(offset + limit, text.length)
+                    val chunk = text.substring(offset, end)
                     offset = end
                     runCatching {
                         call(
                             method = "com.superlogical.terminal.write",
                             payload = JSONObject()
-                                .put("session_id", item.sessionId)
-                                .put("block_id", item.blockId)
+                                .put("session_id", first.sessionId)
+                                .put("block_id", first.blockId)
                                 .put("args", JSONObject().put("data", chunk)),
                         )
                     }
@@ -161,6 +179,7 @@ class RexControlClient(
     }
 
     private fun dropSocket(closeCode: Int? = null, reason: String = ""): Long {
+        _sessionsSynced.value = false
         val gen = socketGen.incrementAndGet()
         val prev = socket
         socket = null
@@ -383,6 +402,7 @@ class RexControlClient(
         reconnectToken = clientObj?.optString("reconnect_token")?.takeIf { it.isNotBlank() }
         serverInfo = info
         hydratedPanes.clear()
+        _sessionsSynced.value = false
         _connectionState.value = ConnectionState.Connected(info)
 
         scope.launch {
@@ -410,25 +430,29 @@ class RexControlClient(
             }.getOrNull()
 
         val ids = mutableListOf<String>()
-        if (sessionsArr != null) {
-            for (i in 0 until sessionsArr.length()) {
-                val s = sessionsArr.optJSONObject(i) ?: continue
-                val sid = s.optString("session_id").ifBlank { s.optString("id") }
-                if (sid.isNotBlank()) {
-                    ids.add(sid)
-                    val label = s.optString("label").takeIf { it.isNotBlank() }
-                    sessionMap.compute(sid) { _, existing ->
-                        existing?.copy(label = label ?: existing.label)
-                            ?: SessionInfo(sessionId = sid, label = label)
-                    }
+        if (sessionsArr == null) return
+        for (i in 0 until sessionsArr.length()) {
+            val s = sessionsArr.optJSONObject(i) ?: continue
+            val sid = s.optString("session_id").ifBlank { s.optString("id") }
+            if (sid.isNotBlank()) {
+                ids.add(sid)
+                val label = s.optString("label").takeIf { it.isNotBlank() }
+                sessionMap.compute(sid) { _, existing ->
+                    existing?.copy(label = label ?: existing.label)
+                        ?: SessionInfo(sessionId = sid, label = label)
                 }
             }
         }
         sessionMap.keys.retainAll(ids.toSet())
         publishSessions()
 
-        coroutineScope {
-            for (sid in ids) launch { runCatching { refreshSessionView(sid) } }
+        val allViewsLoaded = coroutineScope {
+            ids.map { sid -> async { runCatching { refreshSessionView(sid) }.getOrNull() != null } }
+                .awaitAll()
+                .all { it }
+        }
+        if (allViewsLoaded) {
+            _sessionsSynced.value = true
         }
 
         for (sid in attachedSessions.toList()) {

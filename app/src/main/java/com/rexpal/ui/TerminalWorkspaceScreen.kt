@@ -16,6 +16,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -38,12 +39,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -96,9 +99,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -116,6 +121,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -126,6 +133,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -203,6 +212,7 @@ fun TerminalWorkspaceScreen(
     val mono = LocalMonoFontFamily.current
     val terminalHaze = rememberHazeState()
 
+    val activeFrame by controller.frame.collectAsState()
     val isScrolledBack by controller.isScrolledBack.collectAsState()
     val streamState by controller.streamState.collectAsState()
     val isOwned by controller.isOwnedByUs.collectAsState()
@@ -572,16 +582,91 @@ fun TerminalWorkspaceScreen(
                         .fillMaxWidth()
                         .clipToBounds(),
                 ) {
+                    val density = LocalDensity.current
+                    val imeOverlap = WindowInsets.ime.exclude(WindowInsets.navigationBars)
+                    val isImeOpen by remember(imeOverlap, density) {
+                        derivedStateOf { imeOverlap.getBottom(density) > 0 }
+                    }
+                    val rememberedFullH = remember { IntArray(1) }
+                    var fullSizePx by remember { mutableStateOf(IntSize.Zero) }
+                    val panes = if (hasSplits) tiledPanes else listOf(PaneInfo(blockId = activeBlockId))
+                    val focusedBounds = remember(panes, activePaneIndex, isZoomed, zoomedBlockId, activeBlockId, fullSizePx, density) {
+                        if (isZoomed && activeBlockId == zoomedBlockId) {
+                            RectFraction.Full
+                        } else if (fullSizePx.width > 0 && fullSizePx.height > 0) {
+                            with(density) {
+                                arrangePanes(panes.map { it.rect }, fullSizePx.width.toDp().value, fullSizePx.height.toDp().value)
+                            }.getOrElse(activePaneIndex) { RectFraction.Full }
+                        } else {
+                            RectFraction.Full
+                        }
+                    }
+
+                    // Debounce transient cursor hides during TUI repaints so the slide never twitches.
+                    var stableCursorVisible by remember(activeBlockId) { mutableStateOf(activeFrame?.cursorVisible ?: true) }
+                    LaunchedEffect(activeBlockId, activeFrame?.cursorVisible) {
+                        val vis = activeFrame?.cursorVisible ?: return@LaunchedEffect
+                        if (vis) {
+                            stableCursorVisible = true
+                        } else {
+                            delay(80L)
+                            stableCursorVisible = false
+                        }
+                    }
+                    var lastPaneAnchorY by remember(activeBlockId) { mutableStateOf<Float?>(null) }
+                    val holdAnchor = activeFrame?.let { it.isScrolledBack || (!it.cursorVisible && stableCursorVisible) } == true
+                    val rawAnchorY = imeAnchorY(
+                        fullHeightPx = fullSizePx.height.toFloat(),
+                        paneBounds = focusedBounds,
+                        cursorRow = activeFrame?.cursorY ?: 0,
+                        cursorVisible = activeFrame?.cursorVisible == true,
+                        rowCount = activeFrame?.rows ?: 0,
+                        cellHeightPx = activeSurfaceRef?.cellHeightPx ?: 0f,
+                        topPaddingPx = activeSurfaceRef?.contentTopPaddingPx ?: 0f,
+                        holdAnchorY = if (holdAnchor) lastPaneAnchorY else null,
+                    )
+                    val anchorAnim = remember { Animatable(0f) }
+                    var lastAnchorFullH by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(activeBlockId, rawAnchorY, fullSizePx.height) {
+                        if (fullSizePx.height <= 0) return@LaunchedEffect
+                        if (!holdAnchor) lastPaneAnchorY = rawAnchorY
+                        val heightChanged = lastAnchorFullH != fullSizePx.height
+                        lastAnchorFullH = fullSizePx.height
+                        if (heightChanged || !isImeOpen) {
+                            anchorAnim.snapTo(rawAnchorY)
+                        } else {
+                            anchorAnim.animateTo(
+                                targetValue = rawAnchorY,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 420f,
+                                ),
+                            )
+                        }
+                    }
+
+                    // Keep the terminal measured at its full non-IME height and slide it up under the top bar.
                     BoxWithConstraints(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .layout { measurable, constraints ->
+                                val imePx = imeOverlap.getBottom(this)
+                                val visibleH = constraints.maxHeight
+                                val fullH = if (visibleH > 0) {
+                                    (visibleH + imePx).also { rememberedFullH[0] = it }
+                                } else {
+                                    rememberedFullH[0].coerceAtLeast(1)
+                                }
+                                val slidePx = imeSlideOffsetPx(anchorAnim.value, visibleH, imePx)
+                                val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, fullH))
+                                layout(constraints.maxWidth, visibleH) {
+                                    placeable.place(0, -slidePx)
+                                }
+                            }
+                            .onSizeChanged { fullSizePx = it }
                             .hazeSource(terminalHaze)
                             .background(chrome.surfaceContainer),
                     ) {
-                        val panes = if (hasSplits) tiledPanes else listOf(PaneInfo(blockId = activeBlockId))
-                        // Exclude IME height so opening the keyboard never reshuffles splits.
-                        val fullHeight = maxHeight + with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
-                        val rects = arrangePanes(panes.map { it.rect }, maxWidth.value, fullHeight.value)
+                        val rects = arrangePanes(panes.map { it.rect }, maxWidth.value, maxHeight.value)
 
                         panes.forEachIndexed { index, pane ->
                             val id = pane.blockId
@@ -1111,9 +1196,9 @@ private fun TerminalPaneTile(
                     view.onGridMeasured = { c, r, cw, ch -> controller.onViewportMeasured(c, r, cw, ch) }
                     view.onScrollLines = { delta -> controller.scrollLines(delta) }
                     view.isMouseTrackingProvider = { controller.isMouseTracking() }
-                    view.onScrollWheelMouse = { up, col, row ->
+                    view.onScrollWheelMouse = { up, col, row, count ->
                         controller.deferVerticalResizeForScroll()
-                        controller.sendInput(TerminalKeyEncoder.encodeSgrMouseWheel(up, col, row))
+                        controller.sendInput(TerminalKeyEncoder.encodeSgrMouseWheel(up, col, row).repeat(count))
                     }
                     view.onFontSizeChanged = onFontSizeChanged
                     view.onPaneFocused = onFocused
@@ -1143,9 +1228,9 @@ private fun TerminalPaneTile(
                 view.onGridMeasured = { c, r, cw, ch -> controller.onViewportMeasured(c, r, cw, ch) }
                 view.onScrollLines = { delta -> controller.scrollLines(delta) }
                 view.isMouseTrackingProvider = { controller.isMouseTracking() }
-                view.onScrollWheelMouse = { up, col, row ->
+                view.onScrollWheelMouse = { up, col, row, count ->
                     controller.deferVerticalResizeForScroll()
-                    controller.sendInput(TerminalKeyEncoder.encodeSgrMouseWheel(up, col, row))
+                    controller.sendInput(TerminalKeyEncoder.encodeSgrMouseWheel(up, col, row).repeat(count))
                 }
                 view.onFontSizeChanged = onFontSizeChanged
                 view.onPaneFocused = onFocused
