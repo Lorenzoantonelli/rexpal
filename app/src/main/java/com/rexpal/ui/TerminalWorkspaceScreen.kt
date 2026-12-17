@@ -18,9 +18,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -98,6 +102,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -112,6 +117,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -311,8 +317,19 @@ fun TerminalWorkspaceScreen(
     val activePane = tiledPanes.firstOrNull { it.blockId == activeBlockId } ?: window?.panes?.firstOrNull { it.blockId == activeBlockId }
     val activePaneIndex = tiledPanes.indexOfFirst { it.blockId == activeBlockId }.coerceAtLeast(0)
     val canSwipeBack = swipeBackState != null && !hasOpenModal
-    // Keep other panes composed until the zoom animation covers them.
+    // Track settled zoom and the pane currently returning from zoom so sibling views stay mounted without flicker.
     var settledZoomId by remember { mutableStateOf(zoomedBlockId) }
+    var unzoomingBlockId by remember { mutableStateOf<String?>(null) }
+    var lastZoomedId by remember { mutableStateOf(zoomedBlockId) }
+    LaunchedEffect(zoomedBlockId) {
+        if (zoomedBlockId == null && lastZoomedId != null) {
+            settledZoomId = null
+            unzoomingBlockId = lastZoomedId
+        } else if (zoomedBlockId != null) {
+            unzoomingBlockId = null
+        }
+        lastZoomedId = zoomedBlockId
+    }
 
     LaunchedEffect(hasSplits, isZoomed) {
         if (!hasSplits || isZoomed) armedCloseBlockId = null
@@ -667,14 +684,26 @@ fun TerminalWorkspaceScreen(
                             .background(chrome.surfaceContainer),
                     ) {
                         val rects = arrangePanes(panes.map { it.rect }, maxWidth.value, maxHeight.value)
+                        val previousRects = remember(window?.windowId) { mutableMapOf<String, RectFraction>() }
+                        val previousSnapshot = remember(panes, rects, paneControllers.keys) { previousRects.toMap() }
+                        val renderedRects = mutableMapOf<String, RectFraction>()
 
                         panes.forEachIndexed { index, pane ->
                             val id = pane.blockId
                             val isZoomedPane = isZoomed && id == zoomedBlockId
-                            if (isZoomed && !isZoomedPane && settledZoomId == zoomedBlockId) return@forEachIndexed
+                            val isBackgroundUnderZoom = isZoomed && !isZoomedPane
+                            val isCoveredByZoom = isBackgroundUnderZoom && settledZoomId == zoomedBlockId
+                            val isElevatedPane = hasSplits && (isZoomedPane || (!isZoomed && id == unzoomingBlockId))
                             // Single pane falls back to active controller until its own is created.
                             val paneCtrl = paneControllers[id] ?: controller.takeIf { !hasSplits } ?: return@forEachIndexed
+                            renderedRects[id] = rects[index]
                             val isFocusedPane = id == activeBlockId
+                            val targetBounds = if (isZoomedPane) RectFraction.Full else rects[index]
+                            val initialBounds = if (previousSnapshot.isNotEmpty() && id !in previousSnapshot) {
+                                splitEntryRect(targetBounds, previousSnapshot.values)
+                            } else {
+                                targetBounds
+                            }
 
                             key(id) {
                                 TerminalPaneTile(
@@ -686,6 +715,9 @@ fun TerminalWorkspaceScreen(
                                     canZoom = hasSplits,
                                     canSwipeBack = canSwipeBack,
                                     showFocusChrome = hasSplits && !isZoomed,
+                                    isReceded = isBackgroundUnderZoom,
+                                    isHiddenUnderZoom = isCoveredByZoom,
+                                    elevate = isElevatedPane,
                                     splitPreviewDir = splitPreview?.takeIf { it.first == id }?.second,
                                     onSurfaceAttached = { view ->
                                         if (isFocusedPane) activeSurfaceRef = view
@@ -746,13 +778,20 @@ fun TerminalWorkspaceScreen(
                                             )
                                         }
                                     },
-                                    bounds = if (isZoomedPane) RectFraction.Full else rects[index],
-                                    onBoundsSettled = { if (isZoomedPane) settledZoomId = id },
+                                    bounds = targetBounds,
+                                    initialBounds = initialBounds,
+                                    onBoundsSettled = {
+                                        if (isZoomedPane) settledZoomId = id
+                                        if (unzoomingBlockId == id) unzoomingBlockId = null
+                                    },
                                 )
                             }
                         }
+                        SideEffect {
+                            previousRects.clear()
+                            previousRects.putAll(renderedRects)
+                        }
                     }
-                    LaunchedEffect(isZoomed) { if (!isZoomed) settledZoomId = null }
 
                     val statusBanner = when (val st = streamState) {
                         StreamState.Connecting -> "Opening terminal stream…"
@@ -1126,6 +1165,9 @@ private fun TerminalPaneTile(
     canZoom: Boolean,
     canSwipeBack: Boolean,
     showFocusChrome: Boolean,
+    isReceded: Boolean,
+    isHiddenUnderZoom: Boolean,
+    elevate: Boolean,
     splitPreviewDir: SplitDirection?,
     onSurfaceAttached: (TerminalSurfaceView) -> Unit,
     onTouchInteraction: () -> Unit,
@@ -1141,16 +1183,44 @@ private fun TerminalPaneTile(
     onSelectionChanged: (TerminalSurfaceView, String?) -> Unit,
     consumeModifiers: () -> Pair<Boolean, Boolean>,
     bounds: RectFraction,
+    initialBounds: RectFraction,
     onBoundsSettled: () -> Unit,
     closeOverlay: @Composable BoxScope.() -> Unit,
 ) {
     val haptics = LocalRexHaptics.current
     var surfaceView by remember { mutableStateOf<TerminalSurfaceView?>(null) }
     val primary = MaterialTheme.colorScheme.primary
+    val paneSpring = remember { spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f) }
     val borderColor by animateColorAsState(
         targetValue = primary.copy(alpha = if (showFocusChrome && isFocused) 0.6f else 0f),
         label = "pane_focus",
     )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (showFocusChrome) 6.dp else 0.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
+        label = "pane_corner",
+    )
+    val elevationDp by animateDpAsState(
+        targetValue = if (elevate) 14.dp else 0.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f),
+        label = "pane_shadow",
+    )
+    val recededScale by animateFloatAsState(
+        targetValue = if (isReceded) 0.96f else 1f,
+        animationSpec = paneSpring,
+        label = "pane_recede_scale",
+    )
+    val recededAlpha by animateFloatAsState(
+        targetValue = when {
+            isHiddenUnderZoom -> 0f
+            isReceded -> 0.45f
+            else -> 1f
+        },
+        animationSpec = paneSpring,
+        label = "pane_recede_alpha",
+    )
+    var lastPreviewDir by remember { mutableStateOf(splitPreviewDir) }
+    if (splitPreviewDir != null) lastPreviewDir = splitPreviewDir
 
     LaunchedEffect(controller, surfaceView) {
         val view = surfaceView ?: return@LaunchedEffect
@@ -1159,22 +1229,31 @@ private fun TerminalPaneTile(
         }
     }
 
-    val shape = RoundedCornerShape(if (showFocusChrome) 4.dp else 0.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = Modifier
             .animatedPaneBounds(
                 target = bounds,
+                initial = initialBounds,
+                elevate = elevate,
                 decoration = Modifier
+                    .graphicsLayer {
+                        scaleX = recededScale
+                        scaleY = recededScale
+                        alpha = recededAlpha
+                    }
+                    .then(if (elevationDp > 0.dp) Modifier.shadow(elevationDp, shape) else Modifier)
                     .clip(shape)
                     .background(Color(palette.background))
                     .drawWithContent {
                         drawContent()
                         val stroke = 1.5.dp.toPx()
+                        val radius = (cornerRadius - 1.dp).coerceAtLeast(0.dp).toPx()
                         drawRoundRect(
                             color = borderColor,
                             topLeft = Offset(stroke / 2, stroke / 2),
                             size = Size(size.width - stroke, size.height - stroke),
-                            cornerRadius = CornerRadius(3.dp.toPx()),
+                            cornerRadius = CornerRadius(radius),
                             style = Stroke(stroke),
                         )
                     },
@@ -1252,11 +1331,18 @@ private fun TerminalPaneTile(
 
         closeOverlay()
 
-        if (splitPreviewDir != null) {
-            SplitGesturePreviewOverlay(
-                direction = splitPreviewDir,
-                accent = primary,
-            )
+        androidx.compose.animation.AnimatedVisibility(
+            visible = splitPreviewDir != null,
+            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.96f, animationSpec = tween(140)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            lastPreviewDir?.let { dir ->
+                SplitGesturePreviewOverlay(
+                    direction = dir,
+                    accent = primary,
+                )
+            }
         }
     }
 }

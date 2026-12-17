@@ -162,4 +162,24 @@ class PaneLayoutTest {
         assertEquals(440, imeSlideOffsetPx(bottomAnchor, visibleHeightPx = 1200, imeOverlapPx = 800))
         assertEquals(0, imeSlideOffsetPx(bottomAnchor, visibleHeightPx = 2000, imeOverlapPx = 0))
     }
+
+    @Test
+    fun splitEntryRectStartsCollapsedAtParentFarEdge() {
+        val bottomHalf = RectFraction(x = 0f, y = 0.5f, w = 1f, h = 0.5f)
+        val downEntry = splitEntryRect(bottomHalf, listOf(RectFraction.Full))
+        assertEquals(0f, downEntry.x, 1e-4f)
+        assertEquals(1f, downEntry.y, 1e-4f)
+        assertEquals(1f, downEntry.w, 1e-4f)
+        assertTrue(downEntry.h < 0.01f)
+
+        val rightHalf = RectFraction(x = 0.5f, y = 0f, w = 0.5f, h = 1f)
+        val rightEntry = splitEntryRect(rightHalf, listOf(RectFraction.Full))
+        assertEquals(1f, rightEntry.x, 1e-4f)
+        assertEquals(0f, rightEntry.y, 1e-4f)
+        assertTrue(rightEntry.w < 0.01f)
+        assertEquals(1f, rightEntry.h, 1e-4f)
+
+        // Initial composition with no prior rects keeps target unchanged.
+        assertEquals(bottomHalf, splitEntryRect(bottomHalf, emptyList()))
+    }
 }
