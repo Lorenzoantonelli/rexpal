@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by viewModel.settings.collectAsState()
             val snapshots by viewModel.hostSnapshots.collectAsState()
+            val collapsedHostIds by viewModel.collapsedHostIds.collectAsState()
             val tailscaleStatus by viewModel.tailscaleStatus.collectAsState()
             val screen by viewModel.currentScreen.collectAsState()
             val activeTarget by viewModel.activeTarget.collectAsState()
@@ -196,9 +197,11 @@ class MainActivity : ComponentActivity() {
                                                     ) {
                                                         HubScreen(
                                                             snapshots = snapshots,
+                                                            collapsedHostIds = collapsedHostIds,
                                                             tailscaleStatus = tailscaleStatus,
                                                             activeTarget = activeTarget,
                                                             isCompact = false,
+                                                            onToggleHostCollapsed = viewModel::toggleHostCollapsed,
                                                             onOpenPane = viewModel::openPane,
                                                             onSaveHost = viewModel::saveHost,
                                                             onDeleteHost = viewModel::deleteHost,
@@ -281,9 +284,11 @@ class MainActivity : ComponentActivity() {
                                                 ) {
                                                     HubScreen(
                                                         snapshots = snapshots,
+                                                        collapsedHostIds = collapsedHostIds,
                                                         tailscaleStatus = tailscaleStatus,
                                                         activeTarget = activeTarget,
                                                         isCompact = true,
+                                                        onToggleHostCollapsed = viewModel::toggleHostCollapsed,
                                                         onOpenPane = viewModel::openPane,
                                                         onSaveHost = viewModel::saveHost,
                                                         onDeleteHost = viewModel::deleteHost,

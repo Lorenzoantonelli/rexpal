@@ -68,6 +68,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
 
     val settings: StateFlow<AppSettings> = prefs.settings
     val hosts: StateFlow<List<RexHost>> = prefs.hosts
+    val collapsedHostIds: StateFlow<Set<String>> = prefs.collapsedHostIds
 
     private val manualTailscaleRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
@@ -312,6 +313,10 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
         prefs.removeHost(hostId)
     }
 
+    fun toggleHostCollapsed(hostId: String) {
+        prefs.setHostCollapsed(hostId, collapsed = hostId !in collapsedHostIds.value)
+    }
+
     fun retryHost(hostId: String) {
         val client = clients[hostId] ?: return
         if (client.isTailscale && isTailscalePaused(tailscaleStatus.value)) {
@@ -513,6 +518,7 @@ class RexPalViewModel(application: Application) : AndroidViewModel(application) 
 
     fun createSessionAndOpen(hostId: String, label: String? = null) {
         val client = clients[hostId] ?: return
+        prefs.setHostCollapsed(hostId, collapsed = false)
         viewModelScope.launch {
             runCatching { client.createSession(label) }
                 .onSuccess { session ->

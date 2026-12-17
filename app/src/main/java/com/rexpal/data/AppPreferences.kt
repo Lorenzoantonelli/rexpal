@@ -120,6 +120,9 @@ class AppPreferences(context: Context) {
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    private val _collapsedHostIds = MutableStateFlow(loadCollapsedHostIds())
+    val collapsedHostIds: StateFlow<Set<String>> = _collapsedHostIds.asStateFlow()
+
     private fun loadHosts(): List<RexHost> {
         val raw = prefs.getString(KEY_HOSTS, null) ?: return emptyList()
         return runCatching {
@@ -161,6 +164,19 @@ class AppPreferences(context: Context) {
 
     fun removeHost(hostId: String) {
         saveHosts(_hosts.value.filterNot { it.id == hostId })
+        setHostCollapsed(hostId, collapsed = false)
+    }
+
+    private fun loadCollapsedHostIds(): Set<String> =
+        prefs.getStringSet(KEY_COLLAPSED_HOSTS, null)?.toSet().orEmpty()
+
+    fun setHostCollapsed(hostId: String, collapsed: Boolean) {
+        val current = _collapsedHostIds.value
+        val next = if (collapsed) current + hostId else current - hostId
+        if (next == current) return
+        // Always pass a fresh copy because SharedPreferences retains the Set reference.
+        prefs.edit().putStringSet(KEY_COLLAPSED_HOSTS, next.toSet()).apply()
+        _collapsedHostIds.value = next
     }
 
     fun loadTerminalState(): SavedTerminalState? =
@@ -216,5 +232,6 @@ class AppPreferences(context: Context) {
         private const val KEY_KEEP_AWAKE = "keep_screen_on"
         private const val KEY_ALWAYS_SHOW_QUICK_KEYS = "always_show_quick_keys"
         private const val KEY_SAVED_TERMINAL = "saved_terminal_v1"
+        private const val KEY_COLLAPSED_HOSTS = "collapsed_hosts_v1"
     }
 }

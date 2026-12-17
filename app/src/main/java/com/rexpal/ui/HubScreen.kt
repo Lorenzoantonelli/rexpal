@@ -122,7 +122,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class HubFilter(val label: String) {
+internal enum class HubFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
 }
@@ -153,13 +153,44 @@ internal fun resolveNewSessionFabAction(
     }
 }
 
+internal fun resolveHostHeaderSubtitle(
+    snapshot: HostSnapshot,
+    visibleSessionCount: Int,
+    filter: HubFilter,
+    isCollapsed: Boolean,
+    showReconnecting: Boolean,
+): String {
+    val isConnected = snapshot.connectionState is ConnectionState.Connected
+    val isReconnecting = snapshot.listsSessions && !isConnected
+    if (isReconnecting && showReconnecting) return "Reconnecting…"
+    if (!isCollapsed) {
+        return snapshot.endpoint?.displayAddress ?: snapshot.host.address
+    }
+    if (snapshot.listsSessions) {
+        return when (visibleSessionCount) {
+            0 -> if (filter == HubFilter.ALL) "No sessions" else "Nothing running"
+            1 -> "1 session"
+            else -> "$visibleSessionCount sessions"
+        }
+    }
+    return when (val conn = snapshot.connectionState) {
+        ConnectionState.Connecting, is ConnectionState.Reconnecting -> "Connecting…"
+        ConnectionState.WaitingForVpn -> "Tailscale is off"
+        is ConnectionState.Error -> "Offline"
+        ConnectionState.Disconnected -> "Disconnected"
+        is ConnectionState.Connected -> "No sessions"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HubScreen(
     snapshots: List<HostSnapshot>,
+    collapsedHostIds: Set<String>,
     tailscaleStatus: TailscaleStatus,
     activeTarget: ActiveTerminalTarget?,
     isCompact: Boolean,
+    onToggleHostCollapsed: (hostId: String) -> Unit,
     onOpenPane: (hostId: String, sessionId: String, windowId: String, blockId: String) -> Unit,
     onSaveHost: (existingId: String?, name: String, address: String) -> String?,
     onDeleteHost: (hostId: String) -> Unit,
@@ -391,9 +422,27 @@ fun HubScreen(
 
                         for (snapshot in snapshots) {
                             val hostId = snapshot.host.id
+                            val isHostCollapsed = hostId in collapsedHostIds
+                            val sessions = if (!snapshot.listsSessions) {
+                                emptyList()
+                            } else if (filter == HubFilter.ALL) {
+                                snapshot.sessions
+                            } else {
+                                snapshot.sessions
+                                    .map { s -> s.copy(windows = s.windows.filter { it.highestActivity != ProgramActivity.IDLE }) }
+                                    .filter { it.windows.isNotEmpty() }
+                            }
+
                             item(key = "host:$hostId") {
                                 HostHeader(
                                     snapshot = snapshot,
+                                    isCollapsed = isHostCollapsed,
+                                    visibleSessionCount = sessions.size,
+                                    filter = filter,
+                                    onToggleCollapse = {
+                                        haptics.tick()
+                                        onToggleHostCollapsed(hostId)
+                                    },
                                     onNewSession = {
                                         haptics.tap()
                                         onCreateSession(hostId, null)
@@ -415,15 +464,7 @@ fun HubScreen(
                                 )
                             }
 
-                            val sessions = if (!snapshot.listsSessions) {
-                                emptyList()
-                            } else if (filter == HubFilter.ALL) {
-                                snapshot.sessions
-                            } else {
-                                snapshot.sessions
-                                    .map { s -> s.copy(windows = s.windows.filter { it.highestActivity != ProgramActivity.IDLE }) }
-                                    .filter { it.windows.isNotEmpty() }
-                            }
+                            if (isHostCollapsed) continue
 
                             if (sessions.isEmpty()) {
                                 item(key = "state:$hostId") {
@@ -802,6 +843,10 @@ private fun OnboardingRoute(title: String, detail: String, example: String) {
 @Composable
 private fun HostHeader(
     snapshot: HostSnapshot,
+    isCollapsed: Boolean,
+    visibleSessionCount: Int,
+    filter: HubFilter,
+    onToggleCollapse: () -> Unit,
     onNewSession: () -> Unit,
     onEditHost: () -> Unit,
     onRetry: () -> Unit,
@@ -818,6 +863,24 @@ private fun HostHeader(
         showReconnecting = true
     }
     val isReconnecting = snapshot.listsSessions && !isConnected
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isCollapsed) -90f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "host_chevron",
+    )
+    val subtitle = resolveHostHeaderSubtitle(
+        snapshot = snapshot,
+        visibleSessionCount = visibleSessionCount,
+        filter = filter,
+        isCollapsed = isCollapsed,
+        showReconnecting = showReconnecting,
+    )
+    val subtitleColor = if (isCollapsed && snapshot.connectionState is ConnectionState.Error) {
+        LocalRexStatusColors.current.offline
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val showSubtitle = isCollapsed || subtitle != snapshot.host.name
 
     Row(
         modifier = modifier
@@ -825,7 +888,22 @@ private fun HostHeader(
             .padding(start = 16.dp, end = 16.dp, top = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(modifier = Modifier.weight(1f)) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(onClick = onToggleCollapse)
+                .semantics {
+                    val state = if (isCollapsed) "collapsed" else "expanded"
+                    contentDescription = if (showSubtitle) {
+                        "${snapshot.host.name}, $subtitle, $state"
+                    } else {
+                        "${snapshot.host.name}, $state"
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = snapshot.host.name,
                 style = MaterialTheme.typography.titleLarge,
@@ -836,20 +914,29 @@ private fun HostHeader(
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alignByBaseline(),
+                modifier = if (isCollapsed || !showSubtitle) Modifier.weight(1f, fill = false) else Modifier,
             )
-            Text(
-                text = if (isReconnecting && showReconnecting) {
-                    "Reconnecting…"
-                } else {
-                    snapshot.endpoint?.displayAddress ?: snapshot.host.address
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alignByBaseline().padding(start = 10.dp),
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .size(18.dp)
+                    .rotate(chevronRotation),
             )
+            if (showSubtitle) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .then(if (isCollapsed) Modifier else Modifier.weight(1f, fill = false)),
+                )
+            }
         }
         if (isConnected) {
             IconButton(onClick = onNewSession) {
