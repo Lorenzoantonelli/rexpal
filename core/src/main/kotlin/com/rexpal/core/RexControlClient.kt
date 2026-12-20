@@ -559,12 +559,7 @@ class RexControlClient(
         when (name) {
             "title_changed" -> prev.copy(title = payload.optString("title").takeIf { it.isNotBlank() })
             "pwd_changed" -> prev.copy(pwd = payload.optString("pwd").ifBlank { payload.optString("path") }.takeIf { it.isNotBlank() })
-            "process_changed" -> {
-                val fg = payload.optJSONObject("foreground")?.optString("name")
-                    ?: payload.optString("name")
-                    ?: payload.optString("process")
-                prev.copy(processName = fg.takeIf { it.isNotBlank() })
-            }
+            "process_changed" -> prev.copy(processName = parseForegroundProcessName(payload))
             "program_status_changed" -> {
                 val record = payload.optJSONObject("record") ?: payload
                 val id = record.optString("id")
@@ -689,9 +684,7 @@ class RexControlClient(
         }
         val process = async {
             runCatching {
-                val res = callBlock("com.superlogical.terminal.process", sessionId, blockId)
-                res.optJSONObject("foreground")?.optString("name")?.takeIf { it.isNotBlank() }
-                    ?: res.optString("name").takeIf { it.isNotBlank() }
+                parseForegroundProcessName(callBlock("com.superlogical.terminal.process", sessionId, blockId))
             }.getOrNull()
         }
         val (newTitle, newPwd, newProcess) = awaitAll(title, pwd, process)
@@ -1153,6 +1146,17 @@ class RexControlClient(
                 }
             }
         }
+    }
+
+    internal fun parseForegroundProcessName(obj: JSONObject): String? {
+        val fg = obj.optJSONObject("foreground")
+        val raw = if (fg != null) {
+            listOf("script", "argv0", "invoked_path", "name")
+                .firstNotNullOfOrNull { key -> fg.optString(key).trim().takeIf { it.isNotEmpty() } }
+        } else {
+            obj.optString("name").ifBlank { obj.optString("process") }.trim().takeIf { it.isNotEmpty() }
+        } ?: return null
+        return raw.substringAfterLast('/').removePrefix("-").takeIf { it.isNotEmpty() }
     }
 
     internal fun parseProgramStatus(obj: JSONObject): ProgramStatus? {

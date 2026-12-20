@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -84,6 +85,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Spellcheck
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -109,6 +111,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -236,12 +239,25 @@ fun TerminalWorkspaceScreen(
     var selectedText by remember { mutableStateOf<String?>(null) }
     var selectionSurfaceRef by remember { mutableStateOf<TerminalSurfaceView?>(null) }
     var activeSurfaceRef by remember { mutableStateOf<TerminalSurfaceView?>(null) }
+    var composerEditRef by remember { mutableStateOf<EditText?>(null) }
+    var pendingFocusComposer by remember { mutableStateOf(false) }
+    val composerFlippedAt = remember { mutableStateMapOf<String, Boolean>() }
+    val composerDrafts = remember { mutableStateMapOf<String, String>() }
 
     LaunchedEffect(activeBlockId) {
         selectionSurfaceRef?.clearSelection()
     }
 
+    LaunchedEffect(pendingFocusComposer, composerEditRef) {
+        if (pendingFocusComposer) {
+            val edit = composerEditRef ?: return@LaunchedEffect
+            pendingFocusComposer = false
+            edit.focusAndShowKeyboard()
+        }
+    }
+
     fun dismissKeyboard() {
+        composerEditRef?.clearFocus()
         activeSurfaceRef?.hideKeyboard()
         keyboardController?.hide()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -316,6 +332,9 @@ fun TerminalWorkspaceScreen(
     }
     val activePane = tiledPanes.firstOrNull { it.blockId == activeBlockId } ?: window?.panes?.firstOrNull { it.blockId == activeBlockId }
     val activePaneIndex = tiledPanes.indexOfFirst { it.blockId == activeBlockId }.coerceAtLeast(0)
+    val isAgentPane = remember(activePane) { isCodingAgentPane(activePane) }
+    val composerOpen = showQuickKeyBar && resolvePromptComposerEnabled(isAgentPane, composerFlippedAt[activeBlockId])
+    val activeDraft = composerDrafts[activeBlockId].orEmpty()
     val canSwipeBack = swipeBackState != null && !hasOpenModal
     // Track settled zoom and the pane currently returning from zoom so sibling views stay mounted without flicker.
     var settledZoomId by remember { mutableStateOf(zoomedBlockId) }
@@ -723,6 +742,14 @@ fun TerminalWorkspaceScreen(
                                         if (isFocusedPane) activeSurfaceRef = view
                                     },
                                     onTouchInteraction = { armedCloseBlockId = null },
+                                    onTapToType = {
+                                        if (isFocusedPane && composerOpen) {
+                                            composerEditRef?.focusAndShowKeyboard()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
                                     onSwipeBackDrag = { swipeBackState?.dragTo(it) },
                                     onSwipeBackEnd = { swipeBackState?.endDrag(it) },
                                     onSwipeBackCancel = { swipeBackState?.cancelDrag() },
@@ -925,10 +952,50 @@ fun TerminalWorkspaceScreen(
                     )
                 }
 
+                AnimatedVisibility(visible = composerOpen) {
+                    PromptComposerBar(
+                        draft = activeDraft,
+                        onDraftChange = { next ->
+                            if (next.isEmpty()) composerDrafts.remove(activeBlockId) else composerDrafts[activeBlockId] = next
+                        },
+                        onSend = { submit ->
+                            val text = composerDrafts[activeBlockId].orEmpty()
+                            if (text.isNotBlank()) {
+                                if (submit) haptics.confirm() else haptics.longPress()
+                                composerDrafts.remove(activeBlockId)
+                                controller.sendPaste(text, submit = submit)
+                            }
+                        },
+                        onEditTextAttached = { edit -> composerEditRef = edit },
+                    )
+                }
+
                 if (showQuickKeyBar) {
                     QuickKeyBar(
                         ctrlState = ctrlState,
                         altState = altState,
+                        composerActive = composerOpen,
+                        onToggleComposer = {
+                            val wasKeyboardVisible = activeSurfaceRef?.isKeyboardVisible() == true
+                            val nextEnabled = !composerOpen
+                            haptics.tick()
+                            if (composerFlippedAt[activeBlockId] == isAgentPane) {
+                                composerFlippedAt.remove(activeBlockId)
+                            } else {
+                                composerFlippedAt[activeBlockId] = isAgentPane
+                            }
+                            if (nextEnabled) {
+                                pendingFocusComposer = true
+                            } else {
+                                pendingFocusComposer = false
+                                composerEditRef?.clearFocus()
+                                if (wasKeyboardVisible) {
+                                    activeSurfaceRef?.showKeyboard()
+                                } else {
+                                    activeSurfaceRef?.requestFocus()
+                                }
+                            }
+                        },
                         onQuickKey = { key ->
                             haptics.tap()
                             val (c, a) = consumeModifiers()
@@ -1171,6 +1238,7 @@ private fun TerminalPaneTile(
     splitPreviewDir: SplitDirection?,
     onSurfaceAttached: (TerminalSurfaceView) -> Unit,
     onTouchInteraction: () -> Unit,
+    onTapToType: () -> Boolean,
     onSwipeBackDrag: (Float) -> Unit,
     onSwipeBackEnd: (Float) -> Unit,
     onSwipeBackCancel: () -> Unit,
@@ -1287,6 +1355,7 @@ private fun TerminalPaneTile(
                     view.onLinkLongPressed = onLinkLongPressed
                     view.onSelectionChanged = { txt -> onSelectionChanged(view, txt) }
                     view.onTouchInteraction = onTouchInteraction
+                    view.onTapToType = onTapToType
                     view.onSwipeBackDrag = onSwipeBackDrag
                     view.onSwipeBackEnd = onSwipeBackEnd
                     view.onSwipeBackCancel = onSwipeBackCancel
@@ -1319,6 +1388,7 @@ private fun TerminalPaneTile(
                 view.onLinkLongPressed = onLinkLongPressed
                 view.onSelectionChanged = { txt -> onSelectionChanged(view, txt) }
                 view.onTouchInteraction = onTouchInteraction
+                view.onTapToType = onTapToType
                 view.onSwipeBackDrag = onSwipeBackDrag
                 view.onSwipeBackEnd = onSwipeBackEnd
                 view.onSwipeBackCancel = onSwipeBackCancel
@@ -1519,6 +1589,8 @@ private fun CtrlChordRow(
 private fun QuickKeyBar(
     ctrlState: ModifierState,
     altState: ModifierState,
+    composerActive: Boolean,
+    onToggleComposer: () -> Unit,
     onQuickKey: (QuickKey) -> Unit,
     onCtrlC: () -> Unit,
     onLiteral: (String) -> Unit,
@@ -1539,6 +1611,14 @@ private fun QuickKeyBar(
             Key("esc", onClick = { onQuickKey(QuickKey.ESC) })
             Key("tab", onClick = { onQuickKey(QuickKey.TAB) })
             Key("^C", onClick = onCtrlC)
+        }
+        KeyGroup {
+            Key(
+                label = if (composerActive) "Disable prompt composer" else "Enable prompt composer",
+                icon = Icons.Rounded.Spellcheck,
+                onClick = onToggleComposer,
+                state = if (composerActive) ModifierState.LOCKED else ModifierState.OFF,
+            )
         }
         KeyGroup {
             Key("ctrl", onClick = onTapCtrl, onLongClick = onLongPressCtrl, state = ctrlState)
