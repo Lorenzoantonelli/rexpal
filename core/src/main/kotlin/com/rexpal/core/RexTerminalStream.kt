@@ -323,13 +323,11 @@ class RexTerminalStream(
 
     private fun deliverLiveVt(bytes: ByteArray) {
         val scanner = apcScanner ?: return
-        val scanned = scanner.scan(bytes)
-        if (scanned.vtBytes.isNotEmpty()) {
-            sink.onLiveVtBytes(scanned.vtBytes)
-        }
-        for (ev in scanned.events) {
-            sink.onApcEvent(ev)
-        }
+        scanner.scanOrdered(
+            input = bytes,
+            onVt = { sink.onLiveVtBytes(it) },
+            onEvent = { sink.onApcEvent(it) },
+        )
     }
 
     private fun scheduleReconnect(nextAttempt: Int, useResume: Boolean, reason: String?) {

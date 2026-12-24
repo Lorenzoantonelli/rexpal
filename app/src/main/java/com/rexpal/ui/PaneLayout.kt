@@ -9,7 +9,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -21,28 +23,51 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.rexpal.core.RectFraction
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+internal const val MIN_PANE_WIDTH_DP = 180f
+internal const val MIN_PANE_HEIGHT_DP = 72f
+
+internal data class PaneCanvasLayout(
+    val rects: List<RectFraction>,
+    val canvasWidthDp: Float,
+)
 
 internal fun arrangePanes(
     rects: List<RectFraction>,
     width: Float,
     height: Float,
-    minWidth: Float = 120f,
-    minHeight: Float = 72f,
-): List<RectFraction> {
-    if (rects.isEmpty()) return rects
+    minWidth: Float = MIN_PANE_WIDTH_DP,
+    minHeight: Float = MIN_PANE_HEIGHT_DP,
+): PaneCanvasLayout {
     val safeW = width.coerceAtLeast(1f)
     val safeH = height.coerceAtLeast(1f)
-    if (rects.all { it.w * safeW >= minWidth && it.h * safeH >= minHeight }) return rects
+    if (rects.isEmpty()) return PaneCanvasLayout(rects, safeW)
+
+    val allTallEnough = rects.all { it.h * safeH >= minHeight }
+    if (allTallEnough) {
+        if (rects.all { it.w * safeW >= minWidth }) {
+            return PaneCanvasLayout(rects, safeW)
+        }
+        balanceNarrowColumns(rects, safeW, minWidth)?.let { return it }
+    }
 
     val count = rects.size
     fun rowsFor(columns: Int) = (count + columns - 1) / columns
-    val columns = (1..count).maxBy { c ->
-        min(safeW / c / minWidth, safeH / rowsFor(c) / minHeight)
+    val maxFitRows = (safeH / minHeight).toInt().coerceAtLeast(1)
+    val minColumnsForHeight = (count + maxFitRows - 1) / maxFitRows
+    val columns = if (minColumnsForHeight * minWidth <= safeW) {
+        (1..count).maxBy { c ->
+            min(safeW / c / minWidth, safeH / rowsFor(c) / minHeight)
+        }
+    } else {
+        minColumnsForHeight
     }
     val rows = rowsFor(columns)
-    return List(count) { index ->
+    val canvasW = maxOf(safeW, columns * minWidth)
+    val grid = List(count) { index ->
         val row = index / columns
         val inRow = if (row == rows - 1) count - row * columns else columns
         RectFraction(
@@ -51,6 +76,162 @@ internal fun arrangePanes(
             w = 1f / inRow,
             h = 1f / rows,
         )
+    }
+    return PaneCanvasLayout(grid, canvasW)
+}
+
+private fun balanceNarrowColumns(
+    rects: List<RectFraction>,
+    viewportW: Float,
+    minWidth: Float,
+): PaneCanvasLayout? {
+    val eps = 1e-3f
+    val rawBreaks = buildList(rects.size * 2) {
+        for (r in rects) {
+            add(r.x.coerceIn(0f, 1f))
+            add((r.x + r.w).coerceIn(0f, 1f))
+        }
+    }.sorted()
+    val breaks = ArrayList<Float>(rawBreaks.size)
+    for (b in rawBreaks) {
+        if (breaks.isEmpty() || b - breaks.last() > eps) breaks.add(b)
+    }
+    if (breaks.size < 2) return null
+
+    fun breakIndex(v: Float): Int {
+        var best = 0
+        var bestDist = Float.MAX_VALUE
+        for (i in breaks.indices) {
+            val d = abs(breaks[i] - v)
+            if (d < bestDist) {
+                bestDist = d
+                best = i
+            }
+        }
+        return best
+    }
+
+    val spans = rects.map { r -> breakIndex(r.x) to breakIndex(r.x + r.w) }
+    if (spans.any { (s, e) -> e <= s }) return null
+
+    val stripWidths = FloatArray(breaks.size - 1) { i -> (breaks[i + 1] - breaks[i]) * viewportW }
+    // Grow narrower spans first; strip widths only increase so earlier panes stay >= minWidth without inflating wide columns.
+    for ((s, e) in spans.sortedBy { (s, e) -> e - s }) {
+        var currentW = 0f
+        for (i in s until e) currentW += stripWidths[i]
+        if (currentW < minWidth && currentW > 0f) {
+            val scale = minWidth / currentW
+            for (i in s until e) stripWidths[i] *= scale
+        }
+    }
+
+    val prefix = FloatArray(breaks.size)
+    for (i in stripWidths.indices) prefix[i + 1] = prefix[i] + stripWidths[i]
+    val totalW = prefix.last().coerceAtLeast(viewportW)
+    val balanced = rects.mapIndexed { idx, r ->
+        val (s, e) = spans[idx]
+        val left = prefix[s] / totalW
+        val right = prefix[e] / totalW
+        r.copy(x = left, w = (right - left).coerceAtLeast(1e-4f))
+    }
+    return PaneCanvasLayout(balanced, totalW)
+}
+
+internal fun zoomedViewportBounds(
+    scrollPx: Float,
+    viewportWidthPx: Int,
+    canvasWidthPx: Int,
+    gapPx: Int,
+): RectFraction {
+    if (viewportWidthPx <= 0 || canvasWidthPx <= viewportWidthPx) return RectFraction.Full
+    val span = (canvasWidthPx + gapPx).toFloat()
+    val clampedScroll = scrollPx.coerceIn(0f, (canvasWidthPx - viewportWidthPx).toFloat())
+    return RectFraction(
+        x = clampedScroll / span,
+        y = 0f,
+        w = (viewportWidthPx + gapPx).toFloat() / span,
+        h = 1f,
+    )
+}
+
+internal fun scrollTargetToRevealPane(
+    currentScrollPx: Float,
+    paneLeftPx: Float,
+    paneRightPx: Float,
+    viewportWidthPx: Float,
+    maxScrollPx: Float,
+): Float {
+    if (maxScrollPx <= 0f || viewportWidthPx <= 0f) return 0f
+    val clamped = currentScrollPx.coerceIn(0f, maxScrollPx)
+    val paneWidth = paneRightPx - paneLeftPx
+    val target = when {
+        paneWidth >= viewportWidthPx -> paneLeftPx
+        paneLeftPx < clamped -> paneLeftPx
+        paneRightPx > clamped + viewportWidthPx -> paneRightPx - viewportWidthPx
+        else -> clamped
+    }
+    return target.coerceIn(0f, maxScrollPx)
+}
+
+@Stable
+internal class HorizontalScrollState(
+    private val onScrollActivity: () -> Unit = {},
+) {
+    var scrollPx by mutableFloatStateOf(0f)
+        private set
+    var maxScrollPx by mutableFloatStateOf(0f)
+        private set
+    var viewportWidthPx by mutableFloatStateOf(0f)
+        private set
+    private var activeFlingCancel: (() -> Unit)? = null
+
+    fun updateBounds(maxScroll: Float, viewportWidth: Float) {
+        maxScrollPx = maxScroll.coerceAtLeast(0f)
+        viewportWidthPx = viewportWidth.coerceAtLeast(0f)
+        scrollPx = scrollPx.coerceIn(0f, maxScrollPx)
+    }
+
+    fun sync(scroll: Float, maxScroll: Float, viewportWidth: Float, notify: Boolean) {
+        val prev = scrollPx
+        updateBounds(maxScroll, viewportWidth)
+        scrollPx = scroll.coerceIn(0f, maxScrollPx)
+        if (notify && scrollPx != prev) {
+            onScrollActivity()
+        }
+    }
+
+    fun snapTo(targetPx: Float) {
+        val next = targetPx.coerceIn(0f, maxScrollPx)
+        if (next != scrollPx) {
+            scrollPx = next
+            onScrollActivity()
+        }
+    }
+
+    fun registerFling(cancel: () -> Unit) {
+        if (activeFlingCancel !== cancel) {
+            activeFlingCancel?.invoke()
+            activeFlingCancel = cancel
+        }
+    }
+
+    fun stopFling() {
+        activeFlingCancel?.invoke()
+        activeFlingCancel = null
+    }
+
+    fun canScroll(direction: Int): Boolean =
+        if (direction > 0) scrollPx < maxScrollPx - 0.5f else scrollPx > 0.5f
+
+    fun consumeDelta(deltaPx: Float): Float {
+        if (maxScrollPx <= 0.5f || deltaPx == 0f) return 0f
+        val next = (scrollPx + deltaPx).coerceIn(0f, maxScrollPx)
+        val consumed = next - scrollPx
+        if (consumed != 0f) {
+            scrollPx = next
+            onScrollActivity()
+        }
+        return consumed
     }
 }
 

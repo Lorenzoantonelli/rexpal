@@ -18,10 +18,141 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+
+internal const val FRAME_PACE_MS = 16L
+internal const val RESIZE_SETTLE_QUIET_MS = 48L
+internal const val RESIZE_HOLD_MAX_MS = 160L
+internal const val BLANK_FRAME_HOLD_MS = 180L
+internal const val RESIZE_BLANK_HOLD_MS = 900L
+internal const val RECENT_RESIZE_WINDOW_MS = 1_000L
+internal const val SYNC_OUTPUT_MAX_MS = 250L
+
+internal fun blankHoldDurationMs(nowMs: Long, lastResizeApcMs: Long): Long =
+    if (lastResizeApcMs > 0L && nowMs - lastResizeApcMs <= RECENT_RESIZE_WINDOW_MS) {
+        RESIZE_BLANK_HOLD_MS
+    } else {
+        BLANK_FRAME_HOLD_MS
+    }
+
+internal fun shouldHoldBlankFrame(
+    previousFrame: TerminalFrame?,
+    nextFrame: TerminalFrame,
+    allowBlank: Boolean,
+    nowMs: Long,
+    lastResizeApcMs: Long,
+    blankHoldDeadlineMs: Long,
+): Boolean {
+    if (allowBlank || previousFrame == null) return false
+    val recentResize = lastResizeApcMs > 0L && nowMs - lastResizeApcMs <= RECENT_RESIZE_WINDOW_MS
+    val prevRows = previousFrame.nonBlankRowCount()
+    val nextRows = nextFrame.nonBlankRowCount()
+    val collapsed = if (recentResize) {
+        // Coding agents like agy briefly emit a 0-2 row placeholder before clearing and re-wrapping history.
+        prevRows >= 4 && nextRows <= 2
+    } else {
+        prevRows > 0 && nextRows == 0
+    }
+    if (!collapsed) return false
+    // Start holding when no blank hold is active yet (deadline == 0), or keep holding until the deadline passes.
+    return blankHoldDeadlineMs == 0L || nowMs < blankHoldDeadlineMs
+}
+
+internal fun computeFrameDelayMs(
+    nowMs: Long,
+    lastRefreshMs: Long,
+    resizeHoldDeadlineMs: Long,
+    syncOutputDeadlineMs: Long,
+    fromResizeApc: Boolean,
+    syncEnded: Boolean,
+): Long {
+    if (syncEnded) {
+        return (FRAME_PACE_MS - (nowMs - lastRefreshMs)).coerceAtLeast(0L)
+    }
+    if (syncOutputDeadlineMs > nowMs) {
+        return (syncOutputDeadlineMs - nowMs).coerceAtLeast(1L)
+    }
+    if (resizeHoldDeadlineMs > nowMs) {
+        val remaining = resizeHoldDeadlineMs - nowMs
+        return if (fromResizeApc) remaining else minOf(RESIZE_SETTLE_QUIET_MS, remaining)
+    }
+    return (FRAME_PACE_MS - (nowMs - lastRefreshMs)).coerceAtLeast(0L)
+}
+
+// Tracks DEC private mode 2026 (Synchronized Output: ESC [ ? 2026 h / l) across chunk boundaries.
+internal class SyncOutputScanner {
+    private enum class State { NORMAL, SAW_ESC, SAW_CSI, IN_DEC_PARAMS }
+
+    private var state = State.NORMAL
+    private var currentParam = 0
+    private var hasParamDigit = false
+    private var saw2026 = false
+
+    var isSyncActive: Boolean = false
+        private set
+
+    fun feed(bytes: ByteArray): Boolean {
+        var syncEnded = false
+        for (b in bytes) {
+            val u = b.toInt() and 0xFF
+            when (state) {
+                State.NORMAL -> if (u == 0x1B) state = State.SAW_ESC
+                State.SAW_ESC -> state = when (u) {
+                    0x5B -> State.SAW_CSI
+                    0x1B -> State.SAW_ESC
+                    else -> State.NORMAL
+                }
+                State.SAW_CSI -> if (u == 0x3F) {
+                    currentParam = 0
+                    hasParamDigit = false
+                    saw2026 = false
+                    state = State.IN_DEC_PARAMS
+                } else {
+                    state = if (u == 0x1B) State.SAW_ESC else State.NORMAL
+                }
+                State.IN_DEC_PARAMS -> when {
+                    u in 0x30..0x39 -> {
+                        currentParam = (currentParam * 10 + (u - 0x30)).coerceAtMost(99_999)
+                        hasParamDigit = true
+                    }
+                    u == 0x3B -> {
+                        if (hasParamDigit && currentParam == 2026) saw2026 = true
+                        currentParam = 0
+                        hasParamDigit = false
+                    }
+                    u == 0x68 || u == 0x6C -> {
+                        if (hasParamDigit && currentParam == 2026) saw2026 = true
+                        if (saw2026) {
+                            val active = (u == 0x68)
+                            if (isSyncActive && !active) syncEnded = true
+                            isSyncActive = active
+                        }
+                        state = State.NORMAL
+                    }
+                    u == 0x1B -> state = State.SAW_ESC
+                    else -> state = State.NORMAL
+                }
+            }
+        }
+        return syncEnded
+    }
+
+    fun clearSync() {
+        isSyncActive = false
+    }
+
+    fun reset() {
+        state = State.NORMAL
+        currentParam = 0
+        hasParamDigit = false
+        saw2026 = false
+        isSyncActive = false
+    }
+}
 
 data class TerminalCursorState(
     val cursorY: Int,
@@ -55,8 +186,14 @@ class TerminalController(
     @Volatile private var resizeJob: Job? = null
     @Volatile private var pendingVerticalResizeOnly: Boolean = false
     @Volatile private var mouseTrackingCached: Boolean = false
-    @Volatile private var lastRefreshNs: Long = 0L
-    @Volatile private var refreshPending = AtomicBoolean(false)
+    @Volatile private var lastRefreshMs: Long = 0L
+    private val refreshLock = Any()
+    private var refreshJob: Job? = null
+    private var lastResizeApcMs: Long = 0L
+    private var resizeHoldDeadlineMs: Long = 0L
+    private var blankHoldDeadlineMs: Long = 0L
+    private var syncOutputDeadlineMs: Long = 0L
+    private val syncScanner = SyncOutputScanner()
     private val pendingScrollDelta = AtomicInteger(0)
     private val scrollDrainScheduled = AtomicBoolean(false)
 
@@ -125,7 +262,10 @@ class TerminalController(
                 cursorRgb = newPalette.cursor,
                 palette16 = newPalette.ansi16,
             )
-            scheduleFrameRefresh()
+            // Don't publish the empty placeholder grid before the first server snapshot arrives.
+            if (_frame.value != null) {
+                scheduleFrameRefresh()
+            }
         }
         if (pushToServer && _isOwnedByUs.value) {
             scope.launch {
@@ -179,11 +319,7 @@ class TerminalController(
         val cw = lastCellW
         val ch = lastCellH
         if (cols < 10 || rows < 4 || closed.get()) return
-        val h = handle
-        if (h != 0L) {
-            GhosttyBridge.nativeResize(h, cols, rows, cw, ch)
-            scheduleFrameRefresh()
-        }
+        // Let the server's in-band resize APC resize local Ghostty at the exact PTY byte boundary.
         runCatching {
             control.resizeTerminal(sessionId, blockId, cols, rows, cw, ch)
         }
@@ -267,7 +403,7 @@ class TerminalController(
                     val h = handle
                     if (h == 0L) break
                     GhosttyBridge.nativeScrollDelta(h, delta)
-                    refreshFrameNow()
+                    refreshFrameNow(allowBlank = true)
                 }
             } finally {
                 scrollDrainScheduled.set(false)
@@ -285,7 +421,7 @@ class TerminalController(
             val h = handle
             if (h == 0L || closed.get()) return@launch
             GhosttyBridge.nativeScrollToBottom(h)
-            refreshFrameNow()
+            refreshFrameNow(allowBlank = true)
         }
     }
 
@@ -310,6 +446,15 @@ class TerminalController(
         synchronized(snapshotBuffer) {
             snapshotBuffer.reset()
         }
+        synchronized(refreshLock) {
+            syncScanner.reset()
+            lastResizeApcMs = 0L
+            resizeHoldDeadlineMs = 0L
+            blankHoldDeadlineMs = 0L
+            syncOutputDeadlineMs = 0L
+            refreshJob?.cancel()
+            refreshJob = null
+        }
         clearBitmaps()
     }
 
@@ -330,8 +475,16 @@ class TerminalController(
                 if (reachedFinish) {
                     synchronized(snapshotBuffer) { snapshotBuffer.reset() }
                 }
+                synchronized(refreshLock) {
+                    lastResizeApcMs = 0L
+                    resizeHoldDeadlineMs = 0L
+                    blankHoldDeadlineMs = 0L
+                    syncOutputDeadlineMs = 0L
+                    refreshJob?.cancel()
+                    refreshJob = null
+                }
                 clearBitmaps()
-                refreshFrameNow()
+                refreshFrameNow(allowBlank = true)
             }
         }
     }
@@ -340,7 +493,38 @@ class TerminalController(
         val h = handle
         if (h == 0L || closed.get() || bytes.isEmpty()) return
         GhosttyBridge.nativeWriteVt(h, bytes)
-        scheduleFrameRefresh()
+        val nowMs = System.nanoTime() / 1_000_000L
+        var syncEnded = false
+        var shouldReschedule = false
+        synchronized(refreshLock) {
+            syncEnded = syncScanner.feed(bytes)
+            if (syncScanner.isSyncActive) {
+                if (syncOutputDeadlineMs <= nowMs) {
+                    syncOutputDeadlineMs = nowMs + SYNC_OUTPUT_MAX_MS
+                    shouldReschedule = true
+                }
+            } else if (syncEnded) {
+                syncOutputDeadlineMs = 0L
+                resizeHoldDeadlineMs = 0L
+                shouldReschedule = true
+            } else {
+                syncOutputDeadlineMs = 0L
+                // If a delayed post-resize clear is being held, coalesce the incoming redraw burst into one frame.
+                if (blankHoldDeadlineMs > nowMs && lastResizeApcMs > 0L && nowMs - lastResizeApcMs <= RECENT_RESIZE_WINDOW_MS) {
+                    if (resizeHoldDeadlineMs <= nowMs) {
+                        resizeHoldDeadlineMs = nowMs + RESIZE_HOLD_MAX_MS
+                    }
+                    shouldReschedule = true
+                } else if (resizeHoldDeadlineMs > nowMs) {
+                    shouldReschedule = true
+                }
+            }
+        }
+        scheduleFrameRefresh(
+            fromResizeApc = false,
+            syncEnded = syncEnded && !syncScanner.isSyncActive,
+            reschedule = shouldReschedule,
+        )
     }
 
     override fun onApcEvent(event: TerminalApcEvent) {
@@ -360,7 +544,19 @@ class TerminalController(
                     event.cellHeightPx.takeIf { it > 0 } ?: lastCellH.takeIf { it > 0 } ?: 32,
                 )
                 _gridLabel.value = "${event.cols}×${event.rows}"
-                refreshFrameNow()
+                val nowMs = System.nanoTime() / 1_000_000L
+                val prevFrame = _frame.value
+                val dimsChanged = prevFrame != null && (prevFrame.cols != event.cols || prevFrame.rows != event.rows)
+                if (dimsChanged) {
+                    // Hold the last clean frame briefly so the program's post-SIGWINCH redraw lands in one frame.
+                    synchronized(refreshLock) {
+                        lastResizeApcMs = nowMs
+                        resizeHoldDeadlineMs = nowMs + RESIZE_HOLD_MAX_MS
+                    }
+                    scheduleFrameRefresh(fromResizeApc = true, syncEnded = false, reschedule = true)
+                } else if (prevFrame == null) {
+                    refreshFrameNow(allowBlank = true)
+                }
                 if (_isOwnedByUs.value && hasMeasuredViewport && (event.cols != lastCols || event.rows != lastRows)) {
                     scope.launch { pushMeasuredSizeNow() }
                 }
@@ -374,24 +570,82 @@ class TerminalController(
         }
     }
 
-    private fun scheduleFrameRefresh() {
-        if (!refreshPending.compareAndSet(false, true)) return
-        scope.launch {
-            val elapsedMs = (System.nanoTime() - lastRefreshNs) / 1_000_000L
-            val waitMs = (16L - elapsedMs).coerceAtLeast(0L)
-            if (waitMs > 0L) delay(waitMs)
-            refreshPending.set(false)
-            refreshFrameNow()
+    private fun scheduleFrameRefresh(
+        fromResizeApc: Boolean = false,
+        syncEnded: Boolean = false,
+        reschedule: Boolean = false,
+    ) {
+        if (closed.get()) return
+        synchronized(refreshLock) {
+            if (!reschedule && refreshJob?.isActive == true) return
+            refreshJob?.cancel()
+            val nowMs = System.nanoTime() / 1_000_000L
+            val waitMs = computeFrameDelayMs(
+                nowMs = nowMs,
+                lastRefreshMs = lastRefreshMs,
+                resizeHoldDeadlineMs = resizeHoldDeadlineMs,
+                syncOutputDeadlineMs = syncOutputDeadlineMs,
+                fromResizeApc = fromResizeApc,
+                syncEnded = syncEnded,
+            )
+            refreshJob = scope.launch {
+                if (waitMs > 0L) delay(waitMs)
+                val self = coroutineContext[Job]
+                synchronized(refreshLock) {
+                    if (refreshJob !== self) return@launch
+                    val doneMs = System.nanoTime() / 1_000_000L
+                    if (doneMs >= resizeHoldDeadlineMs) resizeHoldDeadlineMs = 0L
+                    if (syncOutputDeadlineMs > 0L && doneMs >= syncOutputDeadlineMs) {
+                        syncOutputDeadlineMs = 0L
+                        syncScanner.clearSync()
+                    }
+                    refreshJob = null
+                }
+                refreshFrameNow()
+            }
         }
     }
 
-    private fun refreshFrameNow() {
+    private fun scheduleBlankFallback(waitMs: Long) {
+        if (closed.get()) return
+        synchronized(refreshLock) {
+            if (refreshJob?.isActive == true) return
+            refreshJob = scope.launch {
+                delay(waitMs)
+                val self = coroutineContext[Job]
+                synchronized(refreshLock) {
+                    if (refreshJob !== self) return@launch
+                    blankHoldDeadlineMs = 0L
+                    refreshJob = null
+                }
+                refreshFrameNow(allowBlank = true)
+            }
+        }
+    }
+
+    private fun refreshFrameNow(allowBlank: Boolean = false) {
         val h = handle
         if (h == 0L || closed.get()) return
-        lastRefreshNs = System.nanoTime()
+        val nowMs = System.nanoTime() / 1_000_000L
         mouseTrackingCached = GhosttyBridge.nativeIsMouseTracking(h)
         val raw = GhosttyBridge.nativeReadFrame(h) ?: return
         val parsed = TerminalFrame.parse(raw) ?: return
+        var holdWaitMs = 0L
+        synchronized(refreshLock) {
+            if (shouldHoldBlankFrame(_frame.value, parsed, allowBlank, nowMs, lastResizeApcMs, blankHoldDeadlineMs)) {
+                if (blankHoldDeadlineMs == 0L) {
+                    blankHoldDeadlineMs = nowMs + blankHoldDurationMs(nowMs, lastResizeApcMs)
+                }
+                holdWaitMs = (blankHoldDeadlineMs - nowMs).coerceAtLeast(16L)
+            } else {
+                blankHoldDeadlineMs = 0L
+            }
+        }
+        if (holdWaitMs > 0L) {
+            scheduleBlankFallback(holdWaitMs)
+            return
+        }
+        lastRefreshMs = nowMs
         _frame.value = parsed
         _isScrolledBack.value = parsed.isScrolledBack
         _cursorState.value = TerminalCursorState(
@@ -413,6 +667,10 @@ class TerminalController(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         resizeJob?.cancel()
+        synchronized(refreshLock) {
+            refreshJob?.cancel()
+            refreshJob = null
+        }
         stream.close()
         clearBitmaps()
         val h = handle

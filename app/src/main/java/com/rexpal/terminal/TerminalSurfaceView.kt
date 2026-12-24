@@ -67,6 +67,34 @@ data class TextSelection(
     }
 }
 
+internal fun maxPaneHorizontalScrollPx(
+    cols: Int,
+    cellWidthPx: Float,
+    sidePaddingPx: Float,
+    viewportWidthPx: Int,
+): Float {
+    if (cols <= 0 || viewportWidthPx <= 0 || cellWidthPx <= 0f) return 0f
+    return (sidePaddingPx * 2f + cols * cellWidthPx - viewportWidthPx).coerceAtLeast(0f)
+}
+
+internal fun canPaneScrollHorizontally(
+    currentScrollPx: Float,
+    maxScrollPx: Float,
+    direction: Int,
+): Boolean =
+    if (direction > 0) currentScrollPx < maxScrollPx - 0.5f else currentScrollPx > 0.5f
+
+internal fun consumePaneHorizontalScroll(
+    currentScrollPx: Float,
+    maxScrollPx: Float,
+    deltaPx: Float,
+): Pair<Float, Float> {
+    if (maxScrollPx <= 0.5f || deltaPx == 0f) return currentScrollPx.coerceIn(0f, maxScrollPx.coerceAtLeast(0f)) to 0f
+    val clampedCur = currentScrollPx.coerceIn(0f, maxScrollPx)
+    val next = (clampedCur + deltaPx).coerceIn(0f, maxScrollPx)
+    return next to (next - clampedCur)
+}
+
 class TerminalSurfaceView(context: Context) : View(context) {
     private val typefaces = TerminalFontLoader.loadTypefaces(context)
 
@@ -103,6 +131,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         UNDECIDED,
         TERMINAL,
         SWIPE_BACK,
+        HORIZONTAL_SCROLL,
     }
 
     private enum class SelectionDragTarget {
@@ -112,10 +141,14 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val minFlingVelocityPx = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     private var selection: TextSelection? = null
     private var selectionDragTarget = SelectionDragTarget.NONE
     private var handleDragOffsetY = 0f
     private var scrollAccumY = 0f
+    private var horizontalScrollPx = 0f
+    private var lastReportedHorizontalScrollPx = -1f
+    private var lastReportedMaxHorizontalScrollPx = -1f
     private var upwardScrollDragPx = 0f
     private var dismissedImeThisGesture = false
     private var wasScrolledBack = false
@@ -126,6 +159,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private var downRawY = 0f
     private var swipeStartRawX = 0f
     private var swipeVelocityTracker: VelocityTracker? = null
+    private var lastHorizontalRawX = 0f
+    private var horizontalVelocityTracker: VelocityTracker? = null
     private var twoFingerStartX = 0f
     private var twoFingerStartY = 0f
     private var twoFingerStartSpan = 0f
@@ -137,9 +172,14 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var canSwipeBack: Boolean = false
     val cellHeightPx: Float get() = cellHeight
     val contentTopPaddingPx: Float get() = topPaddingPx
+    val currentHorizontalScrollPx: Float get() = horizontalScrollPx
+    val maxHorizontalScrollPx: Float
+        get() = maxPaneHorizontalScrollPx(frame?.cols ?: 0, cellWidth, sidePaddingPx, width)
 
     private val scroller = OverScroller(context)
     private var lastFlingY = 0
+    private val horizontalScroller = OverScroller(context)
+    private var lastFlingX = 0
     private var haptics: RexHaptics? = null
 
     var onSendText: ((String) -> Unit)? = null
@@ -159,6 +199,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onSwipeBackDrag: ((Float) -> Unit)? = null
     var onSwipeBackEnd: ((Float) -> Unit)? = null
     var onSwipeBackCancel: (() -> Unit)? = null
+    var canTabScrollProvider: ((direction: Int) -> Boolean)? = null
+    var onTabHorizontalScroll: ((deltaPx: Float) -> Float)? = null
+    var onHorizontalFlingStart: ((cancel: () -> Unit) -> Unit)? = null
+    var onHorizontalScrollChanged: ((scrollPx: Float, maxScrollPx: Float, viewportWidthPx: Float, fromUser: Boolean) -> Unit)? = null
     var hyperlinkLookup: ((col: Int, row: Int) -> String?)? = null
     var kittyBitmapLookup: ((imageId: Int) -> android.graphics.Bitmap?)? = null
     var modifierConsumer: (() -> Pair<Boolean, Boolean>)? = null
@@ -199,6 +243,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         }
         if (needsMeasure && width > 0 && height > 0) {
             reportGridSize()
+            clampHorizontalScroll()
         }
         if (changed) {
             invalidate()
@@ -208,6 +253,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     fun updateFrame(newFrame: TerminalFrame?) {
         val prevFrame = frame
         frame = newFrame
+        clampHorizontalScroll()
         val sel = selection
         if (sel != null) {
             if (newFrame == null || (prevFrame != null && (newFrame.cols != prevFrame.cols || newFrame.rows != prevFrame.rows))) {
@@ -261,7 +307,27 @@ class TerminalSurfaceView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         swipeVelocityTracker?.recycle()
         swipeVelocityTracker = null
+        horizontalVelocityTracker?.recycle()
+        horizontalVelocityTracker = null
+        horizontalScroller.forceFinished(true)
         super.onDetachedFromWindow()
+    }
+
+    private fun clampHorizontalScroll(forceNotify: Boolean = false) {
+        val maxScroll = maxHorizontalScrollPx
+        val clamped = horizontalScrollPx.coerceIn(0f, maxScroll)
+        val changed = abs(clamped - horizontalScrollPx) > 0.1f
+        horizontalScrollPx = clamped
+        if (
+            forceNotify ||
+            changed ||
+            abs(clamped - lastReportedHorizontalScrollPx) > 0.5f ||
+            abs(maxScroll - lastReportedMaxHorizontalScrollPx) > 0.5f
+        ) {
+            lastReportedHorizontalScrollPx = clamped
+            lastReportedMaxHorizontalScrollPx = maxScroll
+            onHorizontalScrollChanged?.invoke(clamped, maxScroll, width.toFloat(), false)
+        }
     }
 
     private fun measureFontMetrics() {
@@ -288,6 +354,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
             reportGridSize()
+            clampHorizontalScroll(forceNotify = true)
         }
     }
 
@@ -352,6 +419,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 fontSizeSp = next
                 measureFontMetrics()
                 reportGridSize()
+                clampHorizontalScroll()
                 onFontSizeChanged?.invoke(next)
                 invalidate()
                 return true
@@ -486,14 +554,50 @@ class TerminalSurfaceView(context: Context) : View(context) {
         }
     }
 
+    private fun cancelActiveHorizontalScroll() {
+        if (singleFingerMode == SingleFingerMode.HORIZONTAL_SCROLL) {
+            singleFingerMode = SingleFingerMode.TERMINAL
+            horizontalVelocityTracker?.recycle()
+            horizontalVelocityTracker = null
+        }
+    }
+
+    private fun canHorizontalScroll(direction: Int): Boolean =
+        canPaneScrollHorizontally(horizontalScrollPx, maxHorizontalScrollPx, direction) ||
+            (canTabScrollProvider?.invoke(direction) == true)
+
+    private fun consumeHorizontalScrollDelta(deltaPx: Float): Float {
+        if (deltaPx == 0f) return 0f
+        var remaining = deltaPx
+        val maxPane = maxHorizontalScrollPx
+        val (nextPane, paneConsumed) = consumePaneHorizontalScroll(horizontalScrollPx, maxPane, remaining)
+        if (paneConsumed != 0f) {
+            horizontalScrollPx = nextPane
+            remaining -= paneConsumed
+            lastReportedHorizontalScrollPx = nextPane
+            lastReportedMaxHorizontalScrollPx = maxPane
+            onHorizontalScrollChanged?.invoke(nextPane, maxPane, width.toFloat(), true)
+            invalidate()
+        }
+        if (remaining != 0f) {
+            remaining -= onTabHorizontalScroll?.invoke(remaining) ?: 0f
+        }
+        return deltaPx - remaining
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            // TerminalSurfaceView arbitrates horizontal scroll vs swipe-back; keep ancestor SwipeBackCardHost from stealing drags.
+            parent?.requestDisallowInterceptTouchEvent(true)
+            if (!horizontalScroller.isFinished) horizontalScroller.forceFinished(true)
             singleFingerMode = SingleFingerMode.UNDECIDED
             hadMultiTouchThisGesture = false
             downRawX = event.rawX
             downRawY = event.rawY
             swipeVelocityTracker?.recycle()
             swipeVelocityTracker = null
+            horizontalVelocityTracker?.recycle()
+            horizontalVelocityTracker = null
 
             val hit = hitTestSelectionHandle(event.x, event.y)
             if (hit != SelectionDragTarget.NONE) {
@@ -513,6 +617,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
         if (event.pointerCount >= 2) {
             hadMultiTouchThisGesture = true
             cancelActiveSwipeBack()
+            cancelActiveHorizontalScroll()
             singleFingerMode = SingleFingerMode.TERMINAL
             val midX = (event.getX(0) + event.getX(1)) / 2f
             val midY = (event.getY(0) + event.getY(1)) / 2f
@@ -638,7 +743,17 @@ class TerminalSurfaceView(context: Context) : View(context) {
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
                         if (hypot(dx, dy) > touchSlopPx) {
-                            if (canSwipeBack && dx > 0f && dx > abs(dy) * 1.5f) {
+                            val scrollDir = if (dx < 0f) 1 else -1
+                            if (abs(dx) > abs(dy) * 1.2f && canHorizontalScroll(scrollDir)) {
+                                singleFingerMode = SingleFingerMode.HORIZONTAL_SCROLL
+                                lastHorizontalRawX = event.rawX
+                                horizontalVelocityTracker = VelocityTracker.obtain().also { addRawMovement(it, event) }
+                                val cancelEv = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                gestureDetector.onTouchEvent(cancelEv)
+                                cancelEv.recycle()
+                                onTouchInteraction?.invoke()
+                                return true
+                            } else if (canSwipeBack && dx > 0f && dx > abs(dy) * 1.5f) {
                                 singleFingerMode = SingleFingerMode.SWIPE_BACK
                                 swipeStartRawX = event.rawX
                                 swipeVelocityTracker = VelocityTracker.obtain().also { addRawMovement(it, event) }
@@ -653,6 +768,13 @@ class TerminalSurfaceView(context: Context) : View(context) {
                             }
                         }
                     }
+                    if (singleFingerMode == SingleFingerMode.HORIZONTAL_SCROLL) {
+                        horizontalVelocityTracker?.let { addRawMovement(it, event) }
+                        val deltaX = lastHorizontalRawX - event.rawX
+                        lastHorizontalRawX = event.rawX
+                        consumeHorizontalScrollDelta(deltaX)
+                        return true
+                    }
                     if (singleFingerMode == SingleFingerMode.SWIPE_BACK) {
                         swipeVelocityTracker?.let { addRawMovement(it, event) }
                         onSwipeBackDrag?.invoke((event.rawX - swipeStartRawX).coerceAtLeast(0f))
@@ -660,6 +782,28 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (singleFingerMode == SingleFingerMode.HORIZONTAL_SCROLL) {
+                        singleFingerMode = SingleFingerMode.UNDECIDED
+                        val tracker = horizontalVelocityTracker
+                        horizontalVelocityTracker = null
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            tracker?.let {
+                                addRawMovement(it, event)
+                                it.computeCurrentVelocity(1000)
+                            }
+                            val vx = tracker?.xVelocity ?: 0f
+                            tracker?.recycle()
+                            if (abs(vx) >= minFlingVelocityPx) {
+                                lastFlingX = 0
+                                horizontalScroller.fling(0, 0, (-vx).roundToInt(), 0, -50_000, 50_000, 0, 0)
+                                onHorizontalFlingStart?.invoke { horizontalScroller.forceFinished(true) }
+                                postInvalidateOnAnimation()
+                            }
+                        } else {
+                            tracker?.recycle()
+                        }
+                        return true
+                    }
                     if (singleFingerMode == SingleFingerMode.SWIPE_BACK) {
                         singleFingerMode = SingleFingerMode.UNDECIDED
                         val tracker = swipeVelocityTracker
@@ -687,11 +831,26 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     override fun computeScroll() {
+        var keepAnimating = false
         if (scroller.computeScrollOffset()) {
             val curY = scroller.currY
             val dy = curY - lastFlingY
             lastFlingY = curY
             consumeScrollPixels(dy.toFloat(), width / 2f, height / 2f)
+            keepAnimating = true
+        }
+        if (horizontalScroller.computeScrollOffset()) {
+            val curX = horizontalScroller.currX
+            val dx = curX - lastFlingX
+            lastFlingX = curX
+            val consumed = consumeHorizontalScrollDelta(dx.toFloat())
+            if (abs(consumed) < 0.1f && dx != 0) {
+                horizontalScroller.forceFinished(true)
+            } else {
+                keepAnimating = true
+            }
+        }
+        if (keepAnimating) {
             postInvalidateOnAnimation()
         }
     }
@@ -713,7 +872,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     private fun pixelToCell(x: Float, y: Float): Pair<Int, Int> {
         val f = frame ?: return 0 to 0
-        val col = ((x - sidePaddingPx) / cellWidth).toInt().coerceIn(0, (f.cols - 1).coerceAtLeast(0))
+        val col = ((x + horizontalScrollPx - sidePaddingPx) / cellWidth).toInt().coerceIn(0, (f.cols - 1).coerceAtLeast(0))
         val row = ((y - topPaddingPx) / cellHeight).toInt().coerceIn(0, (f.rows - 1).coerceAtLeast(0))
         return col to row
     }
@@ -751,7 +910,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     }
 
     private fun handleKnobCenter(row: Int, col: Int, isEnd: Boolean): Pair<Float, Float> {
-        val x = sidePaddingPx + (if (isEnd) col + 1 else col) * cellWidth
+        val x = sidePaddingPx + (if (isEnd) col + 1 else col) * cellWidth - horizontalScrollPx
         val knobR = dp(6f)
         val top = topPaddingPx + row * cellHeight
         val bottom = top + cellHeight
@@ -795,6 +954,15 @@ class TerminalSurfaceView(context: Context) : View(context) {
         val cols = f.cols
         val rows = f.rows
         val sel = selection
+        val scrollX = horizontalScrollPx.coerceIn(0f, maxHorizontalScrollPx)
+        val firstVisibleCol = floor(((scrollX - sidePaddingPx) / cellWidth).toDouble()).toInt().coerceIn(0, (cols - 1).coerceAtLeast(0))
+        val lastVisibleCol = ceil(((scrollX + width - sidePaddingPx) / cellWidth).toDouble()).toInt().coerceIn(firstVisibleCol, (cols - 1).coerceAtLeast(0))
+        // Step back one column so wide glyphs straddling the left edge still render cleanly.
+        val startCol = (firstVisibleCol - 1).coerceAtLeast(0)
+        val endColExclusive = (lastVisibleCol + 1).coerceAtMost(cols)
+
+        canvas.save()
+        canvas.translate(-scrollX, 0f)
 
         // 1. Cell backgrounds & selection highlights (batched per row)
         val normSel = sel?.normalized()
@@ -803,7 +971,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
             val bottom = top + cellHeight
             var bgRunStart = -1
             var bgRunColor = 0
-            for (c in 0 until cols) {
+            for (c in startCol until endColExclusive) {
                 val bg = f.cellBg(r, c)
                 val visibleBg = if (bg != 0 && bg != canvasBg) bg else 0
                 if (visibleBg != bgRunColor) {
@@ -826,7 +994,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 canvas.drawRect(
                     sidePaddingPx + bgRunStart * cellWidth,
                     top,
-                    sidePaddingPx + cols * cellWidth + 0.5f,
+                    sidePaddingPx + endColExclusive * cellWidth + 0.5f,
                     bottom + 0.5f,
                     bgPaint,
                 )
@@ -897,7 +1065,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 sb.setLength(0)
             }
 
-            for (c in 0 until cols) {
+            for (c in startCol until endColExclusive) {
                 val idx = r * cols + c
                 val flags = f.cells[idx * 4 + 3]
                 if ((flags and TerminalFrame.FLAG_TAIL) != 0 || (flags and TerminalFrame.FLAG_INVISIBLE) != 0) {
@@ -982,16 +1150,20 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 }
             }
         }
+        canvas.restore()
+
         // 5. Draggable selection handles
         if (sel != null) {
             val norm = sel.normalized()
             val stemW = dp(2f)
             val knobR = dp(6f)
             fun drawHandle(row: Int, col: Int, isEnd: Boolean) {
-                val x = sidePaddingPx + (if (isEnd) col + 1 else col) * cellWidth
+                val x = sidePaddingPx + (if (isEnd) col + 1 else col) * cellWidth - scrollX
                 val top = topPaddingPx + row * cellHeight
                 val bottom = top + cellHeight
-                canvas.drawRect(x - stemW / 2f, top, x + stemW / 2f, bottom, handlePaint)
+                if (x in -stemW..(width + stemW)) {
+                    canvas.drawRect(x - stemW / 2f, top, x + stemW / 2f, bottom, handlePaint)
+                }
                 val (cx, cy) = handleKnobCenter(row, col, isEnd)
                 canvas.drawCircle(cx, cy, knobR, handlePaint)
             }

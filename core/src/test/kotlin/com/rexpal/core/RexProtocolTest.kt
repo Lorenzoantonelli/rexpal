@@ -140,6 +140,30 @@ class RexProtocolTest {
     }
 
     @Test
+    fun apcScannerOrderedDeliveryAppliesResizeBeforeTrailingRedraw() {
+        val scanner = RexApcScanner(7uL)
+        val input = (
+            "old" +
+                "\u001B_rex1;7;{\"type\":\"resize\",\"cols\":52,\"rows\":42}\u001B\\" +
+                "\u001B[?2026hnew\u001B[?2026l"
+            ).encodeToByteArray()
+
+        val log = mutableListOf<String>()
+        scanner.scanOrdered(
+            input = input,
+            onVt = { log.add("vt:${it.decodeToString()}") },
+            onEvent = { ev ->
+                val r = ev as TerminalApcEvent.Resize
+                log.add("resize:${r.cols}x${r.rows}")
+            },
+        )
+        assertEquals(
+            listOf("vt:old", "resize:52x42", "vt:\u001B[?2026hnew\u001B[?2026l"),
+            log,
+        )
+    }
+
+    @Test
     fun formatsOsc7FileUriPwdCleanly() {
         assertEquals(
             "~/coding/rexpal",

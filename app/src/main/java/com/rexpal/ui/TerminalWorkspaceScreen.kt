@@ -19,6 +19,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -114,6 +115,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -143,7 +145,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -170,10 +171,16 @@ import com.rexpal.ui.theme.modalBackdropBlur
 import com.rexpal.ui.theme.sheetScrimColor
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 
 private enum class ModifierState {
     OFF,
@@ -612,30 +619,107 @@ fun TerminalWorkspaceScreen(
                     )
                 }
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .clipToBounds(),
                 ) {
                     val density = LocalDensity.current
+                    val scope = rememberCoroutineScope()
+                    val viewportWidthPx = constraints.maxWidth.coerceAtLeast(1)
+                    val gapPx = with(density) { 2.dp.roundToPx() }
                     val imeOverlap = WindowInsets.ime.exclude(WindowInsets.navigationBars)
                     val isImeOpen by remember(imeOverlap, density) {
                         derivedStateOf { imeOverlap.getBottom(density) > 0 }
                     }
                     val rememberedFullH = remember { IntArray(1) }
-                    var fullSizePx by remember { mutableStateOf(IntSize.Zero) }
+                    var fullHeightPx by remember { mutableIntStateOf(0) }
+                    val layoutHeightPx = if (fullHeightPx > 0) fullHeightPx else constraints.maxHeight.coerceAtLeast(1)
                     val panes = if (hasSplits) tiledPanes else listOf(PaneInfo(blockId = activeBlockId))
-                    val focusedBounds = remember(panes, activePaneIndex, isZoomed, zoomedBlockId, activeBlockId, fullSizePx, density) {
-                        if (isZoomed && activeBlockId == zoomedBlockId) {
-                            RectFraction.Full
-                        } else if (fullSizePx.width > 0 && fullSizePx.height > 0) {
-                            with(density) {
-                                arrangePanes(panes.map { it.rect }, fullSizePx.width.toDp().value, fullSizePx.height.toDp().value)
-                            }.getOrElse(activePaneIndex) { RectFraction.Full }
-                        } else {
-                            RectFraction.Full
+                    val paneLayout = remember(panes, viewportWidthPx, layoutHeightPx, density) {
+                        with(density) {
+                            arrangePanes(panes.map { it.rect }, viewportWidthPx.toDp().value, layoutHeightPx.toDp().value)
                         }
+                    }
+                    val rects = paneLayout.rects
+                    val canvasWidthPx = with(density) { paneLayout.canvasWidthDp.dp.roundToPx() }.coerceAtLeast(viewportWidthPx)
+                    val tabMaxScrollPx = (canvasWidthPx - viewportWidthPx).coerceAtLeast(0).toFloat()
+
+                    val scrollIndicatorPing = remember { Channel<Unit>(Channel.CONFLATED) }
+                    var preferPaneIndicator by remember(window?.windowId) { mutableStateOf(false) }
+                    val tabScroll = remember(window?.windowId) {
+                        HorizontalScrollState {
+                            preferPaneIndicator = false
+                            scrollIndicatorPing.trySend(Unit)
+                        }
+                    }
+                    val activePaneScroll = remember(window?.windowId) {
+                        HorizontalScrollState {
+                            preferPaneIndicator = true
+                            scrollIndicatorPing.trySend(Unit)
+                        }
+                    }
+                    var autoRevealJob by remember(window?.windowId) { mutableStateOf<Job?>(null) }
+                    SideEffect {
+                        tabScroll.updateBounds(tabMaxScrollPx, viewportWidthPx.toFloat())
+                    }
+                    var showHorizontalIndicator by remember { mutableStateOf(false) }
+                    LaunchedEffect(scrollIndicatorPing) {
+                        scrollIndicatorPing.receiveAsFlow().collectLatest {
+                            showHorizontalIndicator = true
+                            delay(1_100L)
+                            showHorizontalIndicator = false
+                        }
+                    }
+                    val tabCanScroll = !isZoomed && tabMaxScrollPx > 0.5f
+                    LaunchedEffect(window?.windowId, tabCanScroll) {
+                        if (tabCanScroll) scrollIndicatorPing.trySend(Unit)
+                    }
+                    LaunchedEffect(activeBlockId, activeSurfaceRef) {
+                        val surface = activeSurfaceRef ?: return@LaunchedEffect
+                        activePaneScroll.sync(
+                            scroll = surface.currentHorizontalScrollPx,
+                            maxScroll = surface.maxHorizontalScrollPx,
+                            viewportWidth = surface.width.toFloat(),
+                            notify = false,
+                        )
+                    }
+                    LaunchedEffect(window?.windowId, activeBlockId, rects, canvasWidthPx, viewportWidthPx, isZoomed) {
+                        if (isZoomed || tabMaxScrollPx <= 0.5f) return@LaunchedEffect
+                        val paneRect = rects.getOrNull(activePaneIndex) ?: return@LaunchedEffect
+                        val paneLeft = paneRect.x * (canvasWidthPx + gapPx)
+                        val paneRight = (paneLeft + paneRect.w * (canvasWidthPx + gapPx) - gapPx).coerceAtLeast(paneLeft)
+                        val target = scrollTargetToRevealPane(
+                            currentScrollPx = tabScroll.scrollPx,
+                            paneLeftPx = paneLeft,
+                            paneRightPx = paneRight,
+                            viewportWidthPx = viewportWidthPx.toFloat(),
+                            maxScrollPx = tabMaxScrollPx,
+                        )
+                        if (abs(target - tabScroll.scrollPx) > 1f) {
+                            tabScroll.stopFling()
+                            autoRevealJob?.cancel()
+                            val start = tabScroll.scrollPx
+                            autoRevealJob = scope.launch {
+                                animate(
+                                    initialValue = start,
+                                    targetValue = target,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = 460f,
+                                    ),
+                                ) { value, _ ->
+                                    tabScroll.snapTo(value)
+                                }
+                            }
+                        }
+                    }
+
+                    val focusedBounds = if (isZoomed && activeBlockId == zoomedBlockId) {
+                        RectFraction.Full
+                    } else {
+                        rects.getOrElse(activePaneIndex) { RectFraction.Full }
                     }
 
                     // Debounce transient cursor hides during TUI repaints so the slide never twitches.
@@ -652,7 +736,7 @@ fun TerminalWorkspaceScreen(
                     var lastPaneAnchorY by remember(activeBlockId) { mutableStateOf<Float?>(null) }
                     val holdAnchor = cursorState?.let { it.isScrolledBack || (!it.cursorVisible && stableCursorVisible) } == true
                     val rawAnchorY = imeAnchorY(
-                        fullHeightPx = fullSizePx.height.toFloat(),
+                        fullHeightPx = layoutHeightPx.toFloat(),
                         paneBounds = focusedBounds,
                         cursorRow = cursorState?.cursorY ?: 0,
                         cursorVisible = cursorState?.cursorVisible == true,
@@ -663,11 +747,11 @@ fun TerminalWorkspaceScreen(
                     )
                     val anchorAnim = remember { Animatable(0f) }
                     var lastAnchorFullH by remember { mutableIntStateOf(0) }
-                    LaunchedEffect(activeBlockId, rawAnchorY, fullSizePx.height) {
-                        if (fullSizePx.height <= 0) return@LaunchedEffect
+                    LaunchedEffect(activeBlockId, rawAnchorY, layoutHeightPx) {
+                        if (layoutHeightPx <= 0) return@LaunchedEffect
                         if (!holdAnchor) lastPaneAnchorY = rawAnchorY
-                        val heightChanged = lastAnchorFullH != fullSizePx.height
-                        lastAnchorFullH = fullSizePx.height
+                        val heightChanged = lastAnchorFullH != layoutHeightPx
+                        lastAnchorFullH = layoutHeightPx
                         if (heightChanged || !isImeOpen) {
                             anchorAnim.snapTo(rawAnchorY)
                         } else {
@@ -681,8 +765,8 @@ fun TerminalWorkspaceScreen(
                         }
                     }
 
-                    // Keep the terminal measured at its full non-IME height and slide it up under the top bar.
-                    BoxWithConstraints(
+                    // Keep the terminal measured at its full non-IME height and scrollable width, sliding it in placement only.
+                    Box(
                         modifier = Modifier
                             .layout { measurable, constraints ->
                                 val imePx = imeOverlap.getBottom(this)
@@ -693,16 +777,16 @@ fun TerminalWorkspaceScreen(
                                     rememberedFullH[0].coerceAtLeast(1)
                                 }
                                 val slidePx = imeSlideOffsetPx(anchorAnim.value, visibleH, imePx)
-                                val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, fullH))
+                                val scrollX = tabScroll.scrollPx.coerceIn(0f, tabMaxScrollPx).roundToInt()
+                                val placeable = measurable.measure(Constraints.fixed(canvasWidthPx, fullH))
                                 layout(constraints.maxWidth, visibleH) {
-                                    placeable.place(0, -slidePx)
+                                    placeable.place(-scrollX, -slidePx)
                                 }
                             }
-                            .onSizeChanged { fullSizePx = it }
+                            .onSizeChanged { fullHeightPx = it.height }
                             .hazeSource(terminalHaze)
                             .background(chrome.surfaceContainer),
                     ) {
-                        val rects = arrangePanes(panes.map { it.rect }, maxWidth.value, maxHeight.value)
                         val previousRects = remember(window?.windowId) { mutableMapOf<String, RectFraction>() }
                         val previousSnapshot = remember(panes, rects, paneControllers.keys) { previousRects.toMap() }
                         val renderedRects = mutableMapOf<String, RectFraction>()
@@ -717,7 +801,11 @@ fun TerminalWorkspaceScreen(
                             val paneCtrl = paneControllers[id] ?: controller.takeIf { !hasSplits } ?: return@forEachIndexed
                             renderedRects[id] = rects[index]
                             val isFocusedPane = id == activeBlockId
-                            val targetBounds = if (isZoomedPane) RectFraction.Full else rects[index]
+                            val targetBounds = if (isZoomedPane) {
+                                zoomedViewportBounds(tabScroll.scrollPx, viewportWidthPx, canvasWidthPx, gapPx)
+                            } else {
+                                rects[index]
+                            }
                             val initialBounds = if (previousSnapshot.isNotEmpty() && id !in previousSnapshot) {
                                 splitEntryRect(targetBounds, previousSnapshot.values)
                             } else {
@@ -741,7 +829,11 @@ fun TerminalWorkspaceScreen(
                                     onSurfaceAttached = { view ->
                                         if (isFocusedPane) activeSurfaceRef = view
                                     },
-                                    onTouchInteraction = { armedCloseBlockId = null },
+                                    onTouchInteraction = {
+                                        armedCloseBlockId = null
+                                        tabScroll.stopFling()
+                                        autoRevealJob?.cancel()
+                                    },
                                     onTapToType = {
                                         if (isFocusedPane && composerOpen) {
                                             composerEditRef?.focusAndShowKeyboard()
@@ -753,6 +845,27 @@ fun TerminalWorkspaceScreen(
                                     onSwipeBackDrag = { swipeBackState?.dragTo(it) },
                                     onSwipeBackEnd = { swipeBackState?.endDrag(it) },
                                     onSwipeBackCancel = { swipeBackState?.cancelDrag() },
+                                    canTabScroll = { dir -> !isZoomed && tabScroll.canScroll(dir) },
+                                    onTabHorizontalScroll = { delta ->
+                                        if (isZoomed) {
+                                            0f
+                                        } else {
+                                            autoRevealJob?.cancel()
+                                            tabScroll.consumeDelta(delta)
+                                        }
+                                    },
+                                    onHorizontalFlingStart = { cancel -> tabScroll.registerFling(cancel) },
+                                    onHorizontalScrollChanged = { scrollPx, maxScrollPx, paneWidthPx, fromUser ->
+                                        if (isFocusedPane) {
+                                            val hadMax = activePaneScroll.maxScrollPx
+                                            activePaneScroll.sync(scrollPx, maxScrollPx, paneWidthPx, notify = fromUser)
+                                            // Only hint horizontal pan automatically for desk-sized panes; phone-owned panes are mid-resize.
+                                            if (!isOwned && hadMax <= 0.5f && maxScrollPx > 0.5f) {
+                                                preferPaneIndicator = true
+                                                scrollIndicatorPing.trySend(Unit)
+                                            }
+                                        }
+                                    },
                                     onFocused = { onFocusPane(id) },
                                     onDoubleTapZoom = { onToggleZoom(id) },
                                     onSplitPreview = { dir ->
@@ -937,6 +1050,40 @@ fun TerminalWorkspaceScreen(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
+                        }
+                    }
+
+                    val indicatorState = if (preferPaneIndicator && activePaneScroll.maxScrollPx > 0.5f) {
+                        activePaneScroll
+                    } else if (tabCanScroll) {
+                        tabScroll
+                    } else {
+                        activePaneScroll
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showHorizontalIndicator && (tabCanScroll || activePaneScroll.maxScrollPx > 0.5f),
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(260)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        val thumbColor = chrome.onSurface.copy(alpha = 0.32f)
+                        Canvas(modifier = Modifier.fillMaxWidth().height(3.dp)) {
+                            val maxScroll = indicatorState.maxScrollPx
+                            val viewW = indicatorState.viewportWidthPx
+                            if (maxScroll <= 0.5f || viewW <= 0f) return@Canvas
+                            val contentW = viewW + maxScroll
+                            val thumbW = (size.width * (viewW / contentW)).coerceIn(24.dp.toPx(), size.width)
+                            val fraction = (indicatorState.scrollPx / maxScroll).coerceIn(0f, 1f)
+                            val left = fraction * (size.width - thumbW)
+                            drawRoundRect(
+                                color = thumbColor,
+                                topLeft = Offset(left, 0f),
+                                size = Size(thumbW, size.height),
+                                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                            )
                         }
                     }
                 }
@@ -1242,6 +1389,10 @@ private fun TerminalPaneTile(
     onSwipeBackDrag: (Float) -> Unit,
     onSwipeBackEnd: (Float) -> Unit,
     onSwipeBackCancel: () -> Unit,
+    canTabScroll: (Int) -> Boolean,
+    onTabHorizontalScroll: (Float) -> Float,
+    onHorizontalFlingStart: (() -> Unit) -> Unit,
+    onHorizontalScrollChanged: (scrollPx: Float, maxScrollPx: Float, viewportWidthPx: Float, fromUser: Boolean) -> Unit,
     onFocused: () -> Unit,
     onDoubleTapZoom: () -> Unit,
     onSplitPreview: (SplitDirection?) -> Unit,
@@ -1359,6 +1510,10 @@ private fun TerminalPaneTile(
                     view.onSwipeBackDrag = onSwipeBackDrag
                     view.onSwipeBackEnd = onSwipeBackEnd
                     view.onSwipeBackCancel = onSwipeBackCancel
+                    view.canTabScrollProvider = canTabScroll
+                    view.onTabHorizontalScroll = onTabHorizontalScroll
+                    view.onHorizontalFlingStart = onHorizontalFlingStart
+                    view.onHorizontalScrollChanged = onHorizontalScrollChanged
                     view.hyperlinkLookup = { col, row -> controller.hyperlinkAt(col, row) }
                     view.kittyBitmapLookup = { id -> controller.getOrLoadKittyBitmap(id) }
                     view.modifierConsumer = consumeModifiers
@@ -1392,6 +1547,10 @@ private fun TerminalPaneTile(
                 view.onSwipeBackDrag = onSwipeBackDrag
                 view.onSwipeBackEnd = onSwipeBackEnd
                 view.onSwipeBackCancel = onSwipeBackCancel
+                view.canTabScrollProvider = canTabScroll
+                view.onTabHorizontalScroll = onTabHorizontalScroll
+                view.onHorizontalFlingStart = onHorizontalFlingStart
+                view.onHorizontalScrollChanged = onHorizontalScrollChanged
                 view.hyperlinkLookup = { col, row -> controller.hyperlinkAt(col, row) }
                 view.kittyBitmapLookup = { id -> controller.getOrLoadKittyBitmap(id) }
                 view.modifierConsumer = consumeModifiers
@@ -1823,7 +1982,8 @@ private fun WorkspaceActionSheet(
 }
 
 private val TerminalGestures = listOf(
-    "Swipe right" to "Go back to your sessions",
+    "Swipe right" to "Go back to your sessions (scrolls left first on wide layouts)",
+    "Swipe left or right on wide layouts" to "Scroll across narrow splits or wide panes",
     "Double-tap a pane" to "Zoom it, or show every split again",
     "Swipe right or down with two fingers" to "Split the pane in that direction",
     "Pinch" to "Change the text size",

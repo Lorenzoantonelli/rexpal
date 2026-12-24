@@ -161,7 +161,8 @@ class MainActivity : ComponentActivity() {
                             .background(MaterialTheme.colorScheme.background),
                     ) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val isExpanded = maxWidth >= 840.dp
+                            // Phones in landscape are wide (>840dp) but compact in height; keep them on the compact layout so rotation never tears down the terminal.
+                            val isExpanded = maxWidth >= 840.dp && maxHeight >= 480.dp
                             var sidebarExpanded by rememberSaveable { mutableStateOf(true) }
                             val showSettingsStack = screen == AppScreen.SETTINGS || screen == AppScreen.ABOUT
 

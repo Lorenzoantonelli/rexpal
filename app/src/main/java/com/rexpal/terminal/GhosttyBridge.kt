@@ -37,6 +37,28 @@ class TerminalFrame(
     val isScrolledBack: Boolean
         get() = scrollTotal > scrollLen && (scrollOffset + scrollLen) < scrollTotal
 
+    fun nonBlankRowCount(): Int {
+        if (placements.isNotEmpty()) return rows
+        var count = 0
+        for (r in 0 until rows) {
+            val rowStart = r * cols * 4
+            val rowEnd = rowStart + cols * 4
+            var i = rowStart
+            while (i < rowEnd) {
+                val cp = cells[i]
+                val bg = cells[i + 2]
+                if ((cp != 0 && cp != 0x20) || (bg != 0 && bg != defaultBg)) {
+                    count++
+                    break
+                }
+                i += 4
+            }
+        }
+        return count
+    }
+
+    fun isVisuallyBlank(): Boolean = nonBlankRowCount() == 0
+
     fun cellCodepoint(row: Int, col: Int): Int = cells[(row * cols + col) * 4]
     fun cellFg(row: Int, col: Int): Int = cells[(row * cols + col) * 4 + 1]
     fun cellBg(row: Int, col: Int): Int = cells[(row * cols + col) * 4 + 2]
