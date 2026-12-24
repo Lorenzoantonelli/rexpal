@@ -214,6 +214,31 @@ class RexApcScanner(private val expectedNonce: ULong) {
     fun scan(input: ByteArray): ScanResult {
         val out = ByteArrayOutputStream(input.size)
         val events = mutableListOf<TerminalApcEvent>()
+        scanOrdered(
+            input = input,
+            onVt = { out.write(it) },
+            onEvent = { events.add(it) },
+        )
+        return ScanResult(out.toByteArray(), events)
+    }
+
+    /**
+     * Preserves exact stream ordering between VT bytes and in-band Rex APC events so resize
+     * events apply before trailing redraw bytes in the same WebSocket frame.
+     */
+    fun scanOrdered(
+        input: ByteArray,
+        onVt: (ByteArray) -> Unit,
+        onEvent: (TerminalApcEvent) -> Unit,
+    ) {
+        val out = ByteArrayOutputStream(input.size)
+
+        fun flushVt() {
+            if (out.size() > 0) {
+                onVt(out.toByteArray())
+                out.reset()
+            }
+        }
 
         for (b in input) {
             val u = b.toInt() and 0xFF
@@ -255,7 +280,8 @@ class RexApcScanner(private val expectedNonce: ULong) {
                         val payload = apcBuffer.toByteArray()
                         val event = tryParseRexApc(payload)
                         if (event != null) {
-                            events.add(event)
+                            flushVt()
+                            onEvent(event)
                         } else {
                             out.write(0x1B)
                             out.write(0x5F)
@@ -276,7 +302,7 @@ class RexApcScanner(private val expectedNonce: ULong) {
             }
         }
 
-        return ScanResult(out.toByteArray(), events)
+        flushVt()
     }
 
     private fun flushPassthroughApc(out: ByteArrayOutputStream, currentByte: Int) {

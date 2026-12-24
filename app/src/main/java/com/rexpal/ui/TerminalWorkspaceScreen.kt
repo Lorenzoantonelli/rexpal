@@ -859,7 +859,8 @@ fun TerminalWorkspaceScreen(
                                         if (isFocusedPane) {
                                             val hadMax = activePaneScroll.maxScrollPx
                                             activePaneScroll.sync(scrollPx, maxScrollPx, paneWidthPx, notify = fromUser)
-                                            if (hadMax <= 0.5f && maxScrollPx > 0.5f) {
+                                            // Only hint horizontal pan automatically for desk-sized panes; phone-owned panes are mid-resize.
+                                            if (!isOwned && hadMax <= 0.5f && maxScrollPx > 0.5f) {
                                                 preferPaneIndicator = true
                                                 scrollIndicatorPing.trySend(Unit)
                                             }
