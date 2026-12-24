@@ -204,6 +204,32 @@ class RexProtocolTest {
     }
 
     @Test
+    fun parsesForegroundProcessNameUsingRexPrecedence() {
+        val ep = RexAddressResolver.resolve("127.0.0.1").getOrThrow()
+        val client = RexControlClient(RexHost("h1", "Local", "127.0.0.1"), ep)
+        fun parse(json: String) = client.parseForegroundProcessName(org.json.JSONObject(json))
+
+        assertEquals(
+            "claude",
+            parse("""{"foreground":{"name":"2.1.353","argv0":"claude","invoked_path":"/Users/u/.local/bin/claude"}}"""),
+        )
+        assertEquals(
+            "gemini.mjs",
+            parse("""{"foreground":{"name":"node","script":"/opt/homebrew/bin/gemini.mjs","argv0":"node"}}"""),
+        )
+        assertEquals(
+            "fish",
+            parse("""{"foreground":{"name":"fish","argv0":"-fish"}}"""),
+        )
+        assertEquals(
+            "antigravity",
+            parse("""{"foreground":{"name":"antigravity","argv0":"/opt/homebrew/bin/antigravity"}}"""),
+        )
+        assertEquals("zsh", parse("""{"name":"zsh"}"""))
+        client.disconnect()
+    }
+
+    @Test
     fun capsAutoReconnectAtThreeAttemptsAndRespectsVpnPause() {
         assertTrue(RexControlClient.shouldAutoReconnect(1))
         assertTrue(RexControlClient.shouldAutoReconnect(2))

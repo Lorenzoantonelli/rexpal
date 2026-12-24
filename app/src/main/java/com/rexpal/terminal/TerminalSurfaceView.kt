@@ -155,6 +155,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     var onLinkLongPressed: ((url: String) -> Unit)? = null
     var onSelectionChanged: ((String?) -> Unit)? = null
     var onTouchInteraction: (() -> Unit)? = null
+    var onTapToType: (() -> Boolean)? = null
     var onSwipeBackDrag: ((Float) -> Unit)? = null
     var onSwipeBackEnd: ((Float) -> Unit)? = null
     var onSwipeBackCancel: (() -> Unit)? = null
@@ -378,7 +379,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 if (!canZoom) {
                     if (selection != null) {
                         clearSelection()
-                    } else {
+                    } else if (onTapToType?.invoke() != true) {
                         showKeyboard()
                     }
                     return true
@@ -390,7 +391,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
                 if (canZoom) {
                     if (selection != null) {
                         clearSelection()
-                    } else {
+                    } else if (onTapToType?.invoke() != true) {
                         showKeyboard()
                     }
                     return true

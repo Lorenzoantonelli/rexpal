@@ -203,11 +203,16 @@ class TerminalController(
         control.enqueueWrite(sessionId, blockId, text)
     }
 
-    fun sendPaste(text: String) {
+    fun sendPaste(text: String, submit: Boolean = false) {
         if (text.isEmpty() || closed.get()) return
         scope.launch {
             runCatching { control.sendPaste(sessionId, blockId, text) }
                 .onFailure { control.enqueueWrite(sessionId, blockId, text) }
+            if (submit) {
+                // Brief beat so TUIs finish closing bracketed paste before Enter arrives.
+                delay(50L)
+                control.enqueueWrite(sessionId, blockId, "\r")
+            }
         }
     }
 
