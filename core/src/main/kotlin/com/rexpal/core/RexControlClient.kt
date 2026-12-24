@@ -43,7 +43,7 @@ class RexControlClient(
     val host: RexHost,
     private val endpoint: ResolvedEndpoint,
     private val httpClient: OkHttpClient = defaultHttpClient(),
-    private val appVersion: String = "1.1.0",
+    private val appVersion: String = "1.2.0",
     private val canAutoConnect: () -> Boolean = { true },
 ) {
     companion object {
