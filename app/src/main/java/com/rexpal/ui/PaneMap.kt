@@ -55,7 +55,7 @@ internal fun PaneMap(
     val screen = LocalConfiguration.current
     val rects = remember(tiled, screen) {
         // Match TerminalWorkspaceScreen's arrangePanes (minus ~120dp chrome) so map and terminal agree.
-        arrangePanes(tiled.map { it.rect }, screen.screenWidthDp.toFloat(), (screen.screenHeightDp - 120f).coerceAtLeast(1f))
+        arrangePanes(tiled.map { it.rect }, screen.screenWidthDp.toFloat(), (screen.screenHeightDp - 120f).coerceAtLeast(1f)).rects
     }
     val ink = MaterialTheme.colorScheme.onSurface
     val fills = tiled.map { pane ->

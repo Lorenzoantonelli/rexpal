@@ -2,6 +2,7 @@ package com.rexpal.ui
 
 import com.rexpal.core.RectFraction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,19 +32,84 @@ class PaneLayoutTest {
     @Test
     fun keepsRexLayoutWhileEveryPaneIsReadable() {
         val three = nestedSplits(3)
-        assertEquals(three, arrange(three))
-        assertEquals(listOf(RectFraction.Full), arrange(listOf(RectFraction.Full)))
+        assertEquals(PaneCanvasLayout(three, 411f), arrange(three))
+        assertEquals(PaneCanvasLayout(listOf(RectFraction.Full), 411f), arrange(listOf(RectFraction.Full)))
+    }
+
+    @Test
+    fun wideSideBySideSplitsExpandCanvasHorizontallyWithoutDestroyingLayout() {
+        val threeCols = List(3) { i -> RectFraction(x = i / 3f, y = 0f, w = 1f / 3f, h = 1f) }
+        val placed3 = arrange(threeCols)
+        assertEquals(540f, placed3.canvasWidthDp, 0.5f)
+        threeCols.zip(placed3.rects).forEach { (expected, actual) ->
+            assertEquals(expected.x, actual.x, 1e-4f)
+            assertEquals(expected.y, actual.y, 1e-4f)
+            assertEquals(expected.w, actual.w, 1e-4f)
+            assertEquals(expected.h, actual.h, 1e-4f)
+            assertTrue(actual.w * placed3.canvasWidthDp >= MIN_PANE_WIDTH_DP - 0.1f)
+        }
+
+        val fourCols = List(4) { i -> RectFraction(x = i / 4f, y = 0f, w = 0.25f, h = 1f) }
+        val placed4 = arrange(fourCols)
+        assertEquals(fourCols, placed4.rects)
+        assertEquals(720f, placed4.canvasWidthDp, 0.5f)
+    }
+
+    @Test
+    fun asymmetricSplitsGrowOnlyNarrowColumnsWithoutBallooningWidePanes() {
+        // Two default 50/50 horizontal splits produce 50% / 25% / 25%.
+        val twoRightSplits = listOf(
+            RectFraction(0f, 0f, 0.5f, 1f),
+            RectFraction(0.5f, 0f, 0.25f, 1f),
+            RectFraction(0.75f, 0f, 0.25f, 1f),
+        )
+        val placed = arrange(twoRightSplits)
+        assertEquals(565.5f, placed.canvasWidthDp, 0.5f)
+        assertEquals(205.5f, placed.rects[0].w * placed.canvasWidthDp, 0.5f)
+        assertEquals(180f, placed.rects[1].w * placed.canvasWidthDp, 0.5f)
+        assertEquals(180f, placed.rects[2].w * placed.canvasWidthDp, 0.5f)
+        assertEquals(1f, placed.rects.sumOf { (it.w * it.h).toDouble() }.toFloat(), 1e-3f)
+
+        // Three default 50/50 horizontal splits produce 50% / 25% / 12.5% / 12.5%.
+        val threeRightSplits = listOf(
+            RectFraction(0f, 0f, 0.5f, 1f),
+            RectFraction(0.5f, 0f, 0.25f, 1f),
+            RectFraction(0.75f, 0f, 0.125f, 1f),
+            RectFraction(0.875f, 0f, 0.125f, 1f),
+        )
+        val placed4 = arrange(threeRightSplits)
+        assertEquals(745.5f, placed4.canvasWidthDp, 0.5f)
+        assertEquals(205.5f, placed4.rects[0].w * placed4.canvasWidthDp, 0.5f)
+        for (i in 1..3) {
+            assertEquals(180f, placed4.rects[i].w * placed4.canvasWidthDp, 0.5f)
+        }
+
+        // Mixed vertical + horizontal split keeps top full-width pane aligned with bottom seams.
+        val mixed = listOf(
+            RectFraction(0f, 0f, 1f, 0.5f),
+            RectFraction(0f, 0.5f, 0.5f, 0.5f),
+            RectFraction(0.5f, 0.5f, 0.25f, 0.5f),
+            RectFraction(0.75f, 0.5f, 0.25f, 0.5f),
+        )
+        val placedMixed = arrange(mixed)
+        assertEquals(565.5f, placedMixed.canvasWidthDp, 0.5f)
+        assertEquals(0f, placedMixed.rects[0].x, 1e-4f)
+        assertEquals(1f, placedMixed.rects[0].w, 1e-4f)
+        for (i in placedMixed.rects.indices) for (j in i + 1 until placedMixed.rects.size) {
+            assertTrue("pane $i overlaps $j", !overlap(placedMixed.rects[i], placedMixed.rects[j]))
+        }
     }
 
     @Test
     fun everyPaneStaysVisibleAndReadableWithManySplits() {
         for (count in 7..14) {
-            val placed = arrange(nestedSplits(count))
+            val layout = arrange(nestedSplits(count))
+            val placed = layout.rects
             assertEquals(count, placed.size)
             assertEquals("area for $count", 1f, placed.sumOf { (it.w * it.h).toDouble() }.toFloat(), 1e-3f)
             for (r in placed) {
-                assertTrue("$count: $r too narrow", r.w * 411f >= 120f)
-                assertTrue("$count: $r too short", r.h * 740f >= 72f)
+                assertTrue("$count: $r too narrow", r.w * layout.canvasWidthDp >= MIN_PANE_WIDTH_DP - 0.1f)
+                assertTrue("$count: $r too short", r.h * 740f >= MIN_PANE_HEIGHT_DP - 0.1f)
             }
             for (i in placed.indices) for (j in i + 1 until placed.size) {
                 assertTrue("$count: pane $i overlaps $j", !overlap(placed[i], placed[j]))
@@ -52,11 +118,65 @@ class PaneLayoutTest {
     }
 
     @Test
+    fun shortLandscapeManySplitsScrollsGridHorizontallyToPreserveHeight() {
+        val layout = arrangePanes(nestedSplits(12), width = 600f, height = 200f)
+        assertEquals(12, layout.rects.size)
+        assertTrue("expected horizontal expansion", layout.canvasWidthDp > 600f)
+        for (r in layout.rects) {
+            assertTrue(r.w * layout.canvasWidthDp >= MIN_PANE_WIDTH_DP - 0.1f)
+            assertTrue(r.h * 200f >= MIN_PANE_HEIGHT_DP - 0.1f)
+        }
+    }
+
+    @Test
     fun wideShortViewportDoesNotInvertGridWhenHeightIsNonPositive() {
         val placed = arrangePanes(nestedSplits(4), width = 600f, height = -20f)
-        assertEquals(4, placed.size)
+        assertEquals(4, placed.rects.size)
         // With positive width and clamped height=1, a wide strip prefers more columns than rows.
-        assertTrue(placed.all { it.h == 1f })
+        assertTrue(placed.rects.all { it.h == 1f })
+    }
+
+    @Test
+    fun zoomedViewportBoundsMatchesVisibleWindowOnScrolledCanvas() {
+        assertEquals(RectFraction.Full, zoomedViewportBounds(0f, viewportWidthPx = 1000, canvasWidthPx = 1000, gapPx = 6))
+
+        val gap = 6
+        val canvas = 2000
+        val viewport = 1000
+        val bounds = zoomedViewportBounds(scrollPx = 400f, viewportWidthPx = viewport, canvasWidthPx = canvas, gapPx = gap)
+        val placedX = (bounds.x * (canvas + gap))
+        val placedW = (bounds.w * (canvas + gap)) - gap
+        assertEquals(400f, placedX, 0.5f)
+        assertEquals(1000f, placedW, 0.5f)
+        assertEquals(0f, bounds.y, 1e-4f)
+        assertEquals(1f, bounds.h, 1e-4f)
+    }
+
+    @Test
+    fun scrollTargetToRevealPaneOnlyScrollsWhenClipped() {
+        assertEquals(200f, scrollTargetToRevealPane(200f, paneLeftPx = 300f, paneRightPx = 700f, viewportWidthPx = 1000f, maxScrollPx = 1000f), 0.1f)
+        assertEquals(400f, scrollTargetToRevealPane(0f, paneLeftPx = 800f, paneRightPx = 1400f, viewportWidthPx = 1000f, maxScrollPx = 1000f), 0.1f)
+        assertEquals(100f, scrollTargetToRevealPane(500f, paneLeftPx = 100f, paneRightPx = 600f, viewportWidthPx = 1000f, maxScrollPx = 1000f), 0.1f)
+    }
+
+    @Test
+    fun horizontalScrollStateClampsAndReportsEdgesForSwipeBack() {
+        val state = HorizontalScrollState()
+        state.updateBounds(maxScroll = 500f, viewportWidth = 1000f)
+        assertFalse(state.canScroll(-1))
+        assertTrue(state.canScroll(1))
+
+        assertEquals(200f, state.consumeDelta(200f), 0.01f)
+        assertTrue(state.canScroll(-1))
+        assertTrue(state.canScroll(1))
+
+        assertEquals(300f, state.consumeDelta(450f), 0.01f)
+        assertEquals(500f, state.scrollPx, 0.01f)
+        assertFalse(state.canScroll(1))
+
+        assertEquals(-500f, state.consumeDelta(-700f), 0.01f)
+        assertEquals(0f, state.scrollPx, 0.01f)
+        assertFalse(state.canScroll(-1))
     }
 
     @Test
